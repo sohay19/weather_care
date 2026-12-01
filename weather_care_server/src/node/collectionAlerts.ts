@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReminderMail } from './apiRenewalReminder';
-import { budgetEpisodeKey, enrichDigestSignals, groupDigestSignals, mergeBudgetDetails, observationTime, unique,
+import { HOUR_MS } from '../collection/sourcePublicationSchedule';
+import { budgetEpisodeKey, enrichDigestSignals, groupDigestSignals, mergeBudgetDetails, normalizeIssueTarget, observationTime, unique,
   type BudgetStatus, type CollectionBudget, type MissingForecast } from './collectionAlertDigest';
 import { isBudgetReason } from './collectionAlertBudget';
+import { hasHourlyCollection, splitCurrentResponseIssue } from './collectionAlertUpdate';
 
 export type LogEvent = Record<string, unknown>;
 
@@ -139,6 +141,7 @@ function sourceFor(e: LogEvent, event: string): string {
   if (named.startsWith('GRID_OBSERVATION')) return 'GRID_OBSERVATION';
   if (event === 'daily_river_history_failed') return 'HRFCO_RIVER_FLOW';
   if (event === 'shared_lightning_collection_failed') return 'GRID_LIGHTNING';
+  if (event === 'kma_disaster_bulletin_collection_failed') return 'DISASTER_BULLETIN';
   return Object.hasOwn(sourceAliases, named) ? sourceAliases[named] : named || event;
 }
 
@@ -348,7 +351,9 @@ export function renderCollectionMail(row: MailRow, to: string): ReminderMail {
         gridsBySlot.set(slot, [...new Set([...(gridsBySlot.get(slot) ?? []), ...issue.grids])].sort());
       }
     }
-    lines = ['재시도가 차단됐거나 대체 자료를 확보하지 못한 수집 항목입니다.', '',
+    const delayed = entries.every(({ issue }) => hasHourlyCollection(issue));
+    lines = [delayed ? '수집 주기가 1시간 이하인 자료 중, 실패 후 1시간 이상 갱신되지 않은 항목입니다.' :
+      '재시도가 차단됐거나 대체 자료를 확보하지 못한 수집 항목입니다.', '',
       '집계 구간  ' + formatKst(start) + ' ~ ' + formatKst(end) + (parts > 1 ? ' (' + part + '/' + parts + ')' : ''),
       '', ...entries.map(entry => detailLine(entry,
         entry.issue.source === 'GRID_OBSERVATION' && entry.issue.grids.length === 0
@@ -386,15 +391,30 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
   budgetFor?: (row: JournalEntry) => CollectionBudget[];
   forecastGaps?: (issue: CollectionIssue) => MissingForecast[] | undefined;
   coverageFor?: (issue: CollectionIssue) => CollectionCoverage | undefined;
+  updatedFor?: (issue: CollectionIssue) => boolean | undefined;
   seedBudgetRows?: JournalEntry[];
 }): void {
-  const { rows, missingKeys, evidence = [], now, cursor, budgetFor, forecastGaps, coverageFor, seedBudgetRows } = options;
+  const { rows, missingKeys, evidence = [], now, cursor, budgetFor, forecastGaps, coverageFor, updatedFor, seedBudgetRows } = options;
+  const due = (issue: CollectionIssue, bucket: number) => !hasHourlyCollection(issue) ||
+    now >= bucket + fifteenMinutes + HOUR_MS;
   const reportable = ({issue:x}: ReportedIssue) => {
+    if (hasHourlyCollection(x) && updatedFor) return updatedFor(x) === false;
     const coverage = coverageFor?.(x);
     return coverage !== 'recovered' && (coverage === 'missing' || x.event === 'weather_access' ||
       x.event === 'today_optional_provider_timed_out' &&
         ['NATIONWIDE_ANALYSIS_AND_RADAR','WARNING','ROAD_ICE','ROAD_CONTROL'].includes(x.source) ||
       (x.retryBlocked === true || coverage === 'retry_blocked') && x.budgetStatus !== 'continuing');
+  };
+  const storeDigestIssue = ({ issue, signals }: ReportedIssue) => {
+    const bucket = Math.floor(issue.at / fifteenMinutes) * fifteenMinutes;
+    const attempt = issue.target || Math.floor(issue.at / 1000);
+    const signature = hash(JSON.stringify([issue.source,issue.event,issue.items,attempt,issue.grids,issue.scope,issue.reason]));
+    db.prepare(`INSERT INTO collection_issue VALUES (?,?,?,?) ON CONFLICT(bucket,signature)
+      DO UPDATE SET signals=collection_issue.signals+excluded.signals, issue=CASE
+        WHEN json_extract(excluded.issue,'$.retryBlocked')=1 THEN json_set(collection_issue.issue,'$.retryBlocked',json('true'))
+        WHEN json_extract(collection_issue.issue,'$.phase') IS NULL AND json_extract(excluded.issue,'$.phase') IS NOT NULL
+          AND COALESCE(json_extract(collection_issue.issue,'$.retryBlocked'),0)=0 THEN excluded.issue
+        ELSE collection_issue.issue END`).run(bucket, signature, JSON.stringify(issue), signals);
   };
   const missing = new Set(missingKeys);
   db.exec('BEGIN IMMEDIATE');
@@ -402,10 +422,17 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
     // SMTP may have left an older digest pending. Apply the current policy before any retry.
     const pendingMail = db.prepare("SELECT id,payload FROM collection_mail WHERE kind='missing' AND sent IS NULL").all();
     for (const row of pendingMail) {
-      const payload = JSON.parse(String(row.payload)) as {entries: ReportedIssue[]};
-      const entries = payload.entries.filter(reportable);
+      const payload = JSON.parse(String(row.payload)) as { start: number; entries: ReportedIssue[] };
+      const entries = payload.entries.flatMap(entry => splitCurrentResponseIssue(entry.issue)
+        .map(issue => ({ ...entry, issue }))).filter(entry => {
+        if (!due(entry.issue, payload.start)) {
+          storeDigestIssue(entry);
+          return false;
+        }
+        return reportable(entry);
+      });
       if (!entries.length) db.prepare('DELETE FROM collection_mail WHERE id=?').run(row.id);
-      else if (entries.length !== payload.entries.length) db.prepare('UPDATE collection_mail SET payload=? WHERE id=?')
+      else if (JSON.stringify(entries) !== JSON.stringify(payload.entries)) db.prepare('UPDATE collection_mail SET payload=? WHERE id=?')
         .run(JSON.stringify({...payload,entries}),row.id);
     }
     const asIssue = (row: JournalEntry) => {
@@ -455,16 +482,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
             .run(JSON.stringify(richer), 'auth:' + x.source + ':' + open.first_at);
         }
       } else {
-        const bucket = Math.floor(x.at / fifteenMinutes) * fifteenMinutes;
-        // Keep untimed low-level records close to their own attempts for digest correlation.
-        const attempt = x.target || Math.floor(x.at / 1000);
-        const signature = hash(JSON.stringify([x.source,x.event,x.items,attempt,x.grids,x.scope,x.reason]));
-        db.prepare(`INSERT INTO collection_issue VALUES (?,?,?,1) ON CONFLICT(bucket,signature)
-          DO UPDATE SET signals=signals+1, issue=CASE
-            WHEN json_extract(excluded.issue,'$.retryBlocked')=1 THEN json_set(collection_issue.issue,'$.retryBlocked',json('true'))
-            WHEN json_extract(collection_issue.issue,'$.phase') IS NULL AND json_extract(excluded.issue,'$.phase') IS NOT NULL
-              AND COALESCE(json_extract(collection_issue.issue,'$.retryBlocked'),0)=0 THEN excluded.issue
-            ELSE collection_issue.issue END`).run(bucket, signature, JSON.stringify(x));
+        for (const part of splitCurrentResponseIssue(x)) storeDigestIssue({ issue: part, signals: 1 });
       }
     };
 
@@ -501,9 +519,29 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
       .all(Math.floor(now / fifteenMinutes) * fifteenMinutes);
     for (const {bucket} of pending) {
       const start = Number(bucket);
-      const rawEntries = db.prepare("SELECT issue,signals FROM collection_issue WHERE bucket=? ORDER BY json_extract(issue,'$.at'),signature")
-        .all(start).map(r => ({ issue: JSON.parse(String(r.issue)) as CollectionIssue, signals: Number(r.signals) }));
-      const direct = groupDigestSignals(enrichDigestSignals(rawEntries));
+      const rawEntries = db.prepare("SELECT signature,issue,signals FROM collection_issue WHERE bucket=? ORDER BY json_extract(issue,'$.at'),signature")
+        .all(start).map(r => ({ signature: String(r.signature), issue: JSON.parse(String(r.issue)) as CollectionIssue,
+          signals: Number(r.signals) }));
+      // The state may already contain an unsplit response from before this policy.
+      const ready: ReportedIssue[] = [];
+      const remove = db.prepare('DELETE FROM collection_issue WHERE bucket=? AND signature=?');
+      for (const raw of rawEntries) {
+        const parts = splitCurrentResponseIssue(raw.issue);
+        if (parts.length === 1 && !due(raw.issue, start)) {
+          const normalized = { ...raw.issue, target: normalizeIssueTarget(raw.issue) };
+          if (updatedFor?.(normalized) === true) remove.run(start, raw.signature);
+          continue;
+        }
+        remove.run(start, raw.signature);
+        for (const part of parts) {
+          const entry = { issue: part, signals: raw.signals };
+          if (due(part, start)) ready.push(entry);
+          else storeDigestIssue(entry);
+        }
+      }
+      if (!ready.length) continue;
+      const direct = groupDigestSignals(enrichDigestSignals(ready).filter(({ issue }) =>
+        !hasHourlyCollection(issue) || updatedFor?.(issue) !== true));
       for (const {issue:x} of direct) {
         if (!isBudgetReason(x.reason)) continue;
         const {before,latest} = remember(x);
@@ -534,10 +572,10 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
       const parts = Math.ceil(entries.length / perMail);
       const ids = entries.map(r => [r.issue.source,r.issue.items,r.issue.target,r.issue.grids,r.issue.scope,r.issue.reason].join('|')).join('\n');
       for (let part = 0; part < parts; part++) {
-        queue(db, 'missing:' + start + ':' + hash(ids) + ':' + part, 'missing', start + fifteenMinutes,
+        const created = start + fifteenMinutes + (entries.some(({ issue }) => hasHourlyCollection(issue)) ? HOUR_MS : 0);
+        queue(db, 'missing:' + start + ':' + hash(ids) + ':' + part, 'missing', created,
           { start, end:start+fifteenMinutes, entries:entries.slice(part*perMail,(part+1)*perMail),part:part+1,parts });
       }
-      db.prepare('DELETE FROM collection_issue WHERE bucket=?').run(start);
     }
     db.prepare("INSERT INTO alert_meta VALUES ('journal',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
       .run(JSON.stringify({ cursor, since: rows.at(-1)?.at ?? alertPosition(db)?.since ?? now }));

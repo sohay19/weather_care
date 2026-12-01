@@ -28,12 +28,16 @@ export function observationTime(target: string): number {
 }
 
 export function normalizeIssueTarget(issue: CollectionIssue): string {
+  if (issue.source === 'AWS_FALLBACK_HOURLY' && /^\d{12}$/.test(issue.target)) {
+    return 'AWS_HOURLY_OBSERVATION_' + issue.target;
+  }
   const pair = /^(\d{10}|\d{12}):(\d{10}|\d{12})$/.exec(issue.target);
   if (pair) return pair[1].slice(0,10) + ':' + pair[2].slice(0,10);
   const at = observationTime(issue.target);
   if (!Number.isFinite(at)) return issue.target;
   // The lightning request timestamp is the midpoint of the collector's ten-minute window.
-  const offset = issue.source === 'GRID_LIGHTNING' && issue.event.startsWith('apihub_') ? 5 * 60_000 : 0;
+  const offset = issue.source === 'GRID_LIGHTNING' && issue.event.startsWith('apihub_') &&
+    /^\d{12}$/.test(issue.target) ? 5 * 60_000 : 0;
   return new Date(at - offset).toISOString();
 }
 
@@ -104,7 +108,7 @@ export function groupDigestSignals(entries: ReportedIssue[]): ReportedIssue[] {
     // Without a source slot, only correlate simultaneous failures; avoid merging
     // independent unknown rounds in the same 15-minute mail.
     const groupingTarget = x.target || 'unlogged:' + Math.floor(x.at/1000);
-    const key = JSON.stringify([x.source,groupingTarget,x.reason]);
+    const key = JSON.stringify([x.source,groupingTarget,x.reason, x.source === 'WEATHER_RESPONSE' ? x.items : []]);
     const flags = x.phases ?? (x.phase ? [headerPhases.has(x.phase) ? '응답 헤더 대기' : x.phase] : []);
     const scopes = x.scopes ?? (x.scope ? [x.scope] : []);
     const events = x.events ?? [x.unit+'/'+x.event];

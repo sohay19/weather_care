@@ -21,7 +21,8 @@ DateTime? marineRecordTime(Object? value) {
 class MarinePoint {
   final DateTime time;
   final Map<String, double> values;
-  const MarinePoint(this.time, this.values);
+  final Duration? currentMaxAge;
+  const MarinePoint(this.time, this.values, {this.currentMaxAge});
 }
 
 List<MarinePoint> marinePoints(List<Map<String, dynamic>> records,
@@ -61,7 +62,13 @@ List<MarinePoint> marinePoints(List<Map<String, dynamic>> records,
               .toDouble();
     }
     if (!chosen.containsKey(time) || distance < chosen[time]!.$2) {
-      chosen[time] = (MarinePoint(time, values), distance);
+      final maxAge = record['currentMaxAgeSeconds'];
+      chosen[time] = (
+        MarinePoint(time, values,
+            currentMaxAge:
+                maxAge is int && maxAge > 0 ? Duration(seconds: maxAge) : null),
+        distance
+      );
     }
   }
   return chosen.values.map((entry) => entry.$1).toList()
@@ -80,10 +87,12 @@ class MarineHourlyData {
       !p.time.isBefore(day) &&
       p.time.isBefore(day.add(const Duration(days: 1)));
 
-  MarinePoint? latest(String metric) => observations
-      .where((p) =>
-          _today(p) && !p.time.isAfter(now) && p.values.containsKey(metric))
-      .lastOrNull;
+  MarinePoint? latest(String metric) => observations.where((p) {
+        final maxAge = p.currentMaxAge;
+        return !p.time.isAfter(now) &&
+            p.values.containsKey(metric) &&
+            (maxAge == null ? _today(p) : now.difference(p.time) <= maxAge);
+      }).lastOrNull;
 
   (double, double)? range(String metric, {bool observed = false}) {
     final values = (observed ? observations : forecasts)

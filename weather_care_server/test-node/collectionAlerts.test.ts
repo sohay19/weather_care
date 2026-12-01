@@ -7,8 +7,10 @@ import {
 import type { ReminderMail } from '../src/node/apiRenewalReminder';
 import { budgetDetails } from '../src/node/collectionAlertBudget';
 import { createCollectionCoverageReader } from '../src/node/collectionAlertCoverage';
+import { createCollectionUpdateReader } from '../src/node/collectionAlertUpdate';
 
 const first = Date.parse('2026-11-30T12:02:00+09:00');
+const startOfDelayedDigest = Date.parse('2026-11-30T13:15:00+09:00');
 const unit = 'weather-care-scheduler.service';
 const recipient = 'ops@example.invalid';
 function entry(offset: number, event: LogEvent, key = String(offset)): JournalEntry {
@@ -86,6 +88,9 @@ describe('collection mail', () => {
     const now = first+15*60_000;
     applyCollectionAlerts(db,{rows,now,missingKeys:[],cursor:'5',coverageFor:x =>
       x.event === 'current_observation_collection_completed' ? 'missing' : undefined});
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    applyCollectionAlerts(db,{rows:[],now:startOfDelayedDigest,missingKeys:[],cursor:'5',coverageFor:x =>
+      x.event === 'current_observation_collection_completed' ? 'missing' : undefined});
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[0].text).toContain('격자 58:125, 59:124');
     expect(mails[0].text).toContain('로그 2회');
@@ -123,31 +128,113 @@ describe('collection mail', () => {
       entry(3,{event:'today_optional_provider_timed_out',provider:'roadControl'}),
     ];
     apply(rows,first+15*60_000);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    apply([],startOfDelayedDigest);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[0].subject).toContain('2건');
     expect(mails[0].text).toContain('도로 통제');
     expect(mails[0].text).not.toContain('육상·해상 특보');
   });
 
-  it('reports a current UV gap only when the actual observation expires', async () => {
+  it('waits one hour for live UV and ignores a cache write containing only an older observation', async () => {
     db.exec('CREATE TABLE weather_cache (cache_key TEXT PRIMARY KEY, status TEXT, updated_at TEXT, payload TEXT)');
-    const now = first+15*60_000;
-    const savedAt = new Date(now-2*60_000).toISOString();
+    const savedAt = new Date(first+2*60_000).toISOString();
     const put = db.prepare("INSERT OR REPLACE INTO weather_cache VALUES (?,'AVAILABLE',?,?)");
     put.run('COLLECTED_UV_OBSERVATION_STATIONS',savedAt,JSON.stringify([{stationId:'A'}]));
-    const row = entry(10,{event:'apihub_request_failed',originalProvider:'UV_OBSERVATION',failureReason:'TIMEOUT'});
-    const collect = (offset: number) => {
-      applyCollectionAlerts(db,{rows:[entry(offset,row.event)],now,missingKeys:[],cursor:String(offset),
-        coverageFor:createCollectionCoverageReader(db,now)});
+    const row = entry(10,{event:'apihub_request_failed',originalProvider:'UV_OBSERVATION',
+      sourceVersion:'2026-11-30T03:00:00.000Z',failureReason:'TIMEOUT'});
+    const collect = (rows: JournalEntry[], now: number) => {
+      applyCollectionAlerts(db,{rows,now,missingKeys:[],cursor:row.cursor,
+        updatedFor:createCollectionUpdateReader(db,now)});
     };
-    put.run('COLLECTED_UV_OBSERVATIONS',savedAt,JSON.stringify([{stationId:'A',observedAt:savedAt,uvIndex:0}]));
-    collect(10);
-    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
     put.run('COLLECTED_UV_OBSERVATIONS',savedAt,JSON.stringify([{stationId:'A',
-      observedAt:new Date(now-31*60_000).toISOString(),uvIndex:5}]));
-    collect(12);
+      observedAt:'2026-11-30T11:40:00+09:00',uvIndex:0}]));
+    collect([row],first+15*60_000);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) n FROM collection_issue').get()?.n).toBe(1);
+    collect([],row.at+60*60_000-1);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    collect([],startOfDelayedDigest);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[0].text).toContain('자외선 실측');
+    expect(mails[0].text).toContain('1시간 이상 갱신되지 않은');
+    collect([],startOfDelayedDigest+60_000);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+  });
+
+  it('skips a failed lightning window when a later round saves an empty but valid feed', async () => {
+    db.exec('CREATE TABLE grid_extra_snapshots (source TEXT,target_id TEXT,slot TEXT,payload TEXT,collected_at TEXT)');
+    const row = entry(1,{event:'apihub_request_failed',originalProvider:'GRID_LIGHTNING',
+      sourceVersion:'202611301155',failureReason:'TIMEOUT'});
+    const collect = (rows: JournalEntry[], now: number) => applyCollectionAlerts(db,{
+      rows,now,missingKeys:[],cursor:row.cursor,updatedFor:createCollectionUpdateReader(db,now),
+    });
+    collect([row],first+15*60_000);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    db.prepare('INSERT INTO grid_extra_snapshots VALUES (?,?,?,?,?)').run('KMA_LIGHTNING','ALL',
+      '2026-11-30T03:00:00.000Z','{"events":[]}',new Date(first+20*60_000).toISOString());
+    collect([],first+22*60_000);
+    expect(db.prepare('SELECT COUNT(*) n FROM collection_issue').get()?.n).toBe(0);
+    collect([],startOfDelayedDigest);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+  });
+
+  it('does not delay weekly gaps mixed with a short observation failure', async () => {
+    const rows = [
+      entry(1,{event:'weather_access',status:200,route:'/api/v1/weather/today',nx:58,ny:125,
+        fields:{currentTemperature:false,hourlyCount:47}}),
+      entry(2,{event:'weather_access',status:200,route:'/api/v1/weather/weekly',nx:58,ny:125,
+        fields:{weeklyDaysCount:6}}),
+    ];
+    apply(rows,first+15*60_000);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
+    expect(mails[0].text).toContain('시간별 예보');
+    expect(mails[0].text).toContain('주간 예보');
+    expect(mails[0].text).not.toContain('현재기온');
+    apply([],startOfDelayedDigest);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
+    expect(mails[1].text).toContain('현재기온');
+  });
+
+  it('rechecks an unsent legacy digest instead of retrying a short failure early', async () => {
+    const row = entry(1,{event:'apihub_request_failed',originalProvider:'GRID_LIGHTNING',
+      sourceVersion:'202611301155',failureReason:'TIMEOUT'});
+    const issue = parseCollectionIssue(row)!;
+    const start = first - 2 * 60_000;
+    db.prepare('INSERT INTO collection_mail (id,kind,payload,created) VALUES (?,?,?,?)').run('legacy','missing',
+      JSON.stringify({start,end:start+15*60_000,entries:[{issue,signals:2}],part:1,parts:1}),start+15*60_000);
+    const collect = (now: number) => applyCollectionAlerts(db,{rows:[],now,missingKeys:[],cursor:'',
+      updatedFor:() => false});
+    collect(first+15*60_000);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) n FROM collection_issue').get()?.n).toBe(1);
+    collect(startOfDelayedDigest);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
+    expect(mails[0].text).toContain('로그 2회 통합');
+    expect(mails[0].text).toContain('11:50:00 KST');
+  });
+
+  it('keeps the one-hour policy for hourly stations and clears only the refreshed station', async () => {
+    db.exec('CREATE TABLE grid_extra_snapshots (source TEXT,target_id TEXT,slot TEXT,payload TEXT,collected_at TEXT)');
+    const firstSlot = '2026-11-30T03:00:00.000Z';
+    const fail = (station: string, offset: number) => entry(offset, {
+      event:'grid_extra_collection_failed',source:'KHOA_TIDE_OBS',targetId:station,slot:firstSlot,failureReason:'TIMEOUT',
+    });
+    const rows = [fail('A',1),fail('B',2)];
+    const collect = (rows: JournalEntry[], now: number) => applyCollectionAlerts(db,{
+      rows,now,missingKeys:[],cursor:'two-stations',updatedFor:createCollectionUpdateReader(db,now),
+    });
+    collect(rows,first+15*60_000);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    const saved = db.prepare('INSERT INTO grid_extra_snapshots VALUES (?,?,?,?,?)');
+    saved.run('KHOA_TIDE_OBS','A',firstSlot,'[{"observedAt":"2026-11-30 12:00:00","tideCm":"0"}]',
+      new Date(first+20*60_000).toISOString());
+    saved.run('KHOA_TIDE_OBS','B',firstSlot,'[{"observedAt":"2026-11-30 09:00:00","tideCm":"19"}]',
+      new Date(first+20*60_000).toISOString());
+    collect([],startOfDelayedDigest);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
+    expect(mails[0].text).toContain('| B |');
+    expect(mails[0].text).not.toContain('| A |');
   });
 });
 
@@ -186,7 +273,7 @@ describe('grouped budget and collection digest', () => {
       timed(6,{event:'grid_extra_collection_failed',source:'KMA_LIGHTNING',targetId:'ALL',
         slot:'2026-11-30T02:50:00.000Z'},'window'),
     ];
-    applyCollectionAlerts(db,{rows,now:first+15*60_000,missingKeys:[],cursor:'verified-gap',coverageFor:()=> 'missing'});
+    applyCollectionAlerts(db,{rows,now:startOfDelayedDigest,missingKeys:[],cursor:'verified-gap',coverageFor:()=> 'missing'});
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[0].subject).toContain('2건');
     expect(mails[0].text).toContain('로그 3회 통합');
@@ -226,7 +313,7 @@ describe('grouped budget and collection digest', () => {
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
   });
 
-  it('uses the same AWS round ledger to distinguish the last failed attempt from its first failure', async () => {
+  it('waits one hour even when the AWS fallback exhausts its requests', async () => {
     db.exec('CREATE TABLE weather_cache (cache_key TEXT PRIMARY KEY, status TEXT, updated_at TEXT, payload TEXT)');
     const now = first+15*60_000;
     const target = 'AWS_HOURLY_OBSERVATION_202611301200';
@@ -235,11 +322,14 @@ describe('grouped budget and collection digest', () => {
     const ledger = 'AWS_FALLBACK_ATTEMPT_20261130_' + target;
     write.run(ledger,new Date(first).toISOString(),'1');
     applyCollectionAlerts(db,{rows:[entry(1,failed)],now,missingKeys:[],cursor:'1',
-      coverageFor:createCollectionCoverageReader(db,now)});
+      updatedFor:createCollectionUpdateReader(db,now)});
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
     write.run(ledger,new Date(first+180_000).toISOString(),'2');
     applyCollectionAlerts(db,{rows:[entry(185,failed)],now,missingKeys:[],cursor:'185',
-      coverageFor:createCollectionCoverageReader(db,now)});
+      updatedFor:createCollectionUpdateReader(db,now)});
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    applyCollectionAlerts(db,{rows:[],now:startOfDelayedDigest,missingKeys:[],cursor:'185',
+      updatedFor:createCollectionUpdateReader(db,startOfDelayedDigest)});
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[0].text).toContain('AWS 정각 보조 관측');
   });

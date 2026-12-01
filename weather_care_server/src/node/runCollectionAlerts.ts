@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { nationwideForecastPlan } from '../providers/weather/kmaNationwideForecastProvider';
 import { createBudgetReader } from './collectionAlertBudget';
 import { createCollectionCoverageReader } from './collectionAlertCoverage';
+import { createCollectionUpdateReader } from './collectionAlertUpdate';
 import type { MissingForecast } from './collectionAlertDigest';
 import { parseApiRenewalConfig } from './apiRenewalReminder';
 import { createReminderSmtp, reminderFailureCode } from './apiRenewalSmtp';
@@ -205,7 +206,7 @@ async function main(): Promise<void> {
         weather.exec('PRAGMA busy_timeout=3000;');
         applyCollectionAlerts(db,{rows,cursor,now,missingKeys,evidence,seedBudgetRows:budgetSeed(db,now),
           budgetFor:createBudgetReader(weather,now),forecastGaps:forecastGapReader(weather),
-          coverageFor:createCollectionCoverageReader(weather,now)});
+          coverageFor:createCollectionCoverageReader(weather,now),updatedFor:createCollectionUpdateReader(weather,now)});
       } finally {
         weather.close();
       }

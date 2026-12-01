@@ -2,6 +2,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:weather_care/features/home/widgets/marine_series.dart';
 
 void main() {
+  test('K-water 현재값은 3시간 뒤 만료되고 당일 관측 이력은 보존한다', () {
+    final points = marinePoints([
+      {
+        'time': '2026-10-20 13:00',
+        'values': {'levelM': 2.1},
+        'currentMaxAgeSeconds': 10800,
+      },
+    ], metrics: [
+      'levelM'
+    ]);
+    MarineHourlyData data(DateTime now) =>
+        MarineHourlyData(now: now, observations: points, forecasts: []);
+
+    expect(data(DateTime.utc(2026, 10, 20, 16)).latest('levelM'), isNotNull);
+    final expired = data(DateTime.utc(2026, 10, 20, 16, 1));
+    expect(expired.latest('levelM'), isNull);
+    expect(expired.hourly('levelM', forecast: false)[13], 2.1);
+  });
+
   test('관측은 최신 시각까지, 예측은 오늘 0시부터 표시하며 결측과 날짜 경계를 유지한다', () {
     final data = MarineHourlyData(
         now: marineTime(DateTime.utc(2026, 10, 20, 4, 30)),

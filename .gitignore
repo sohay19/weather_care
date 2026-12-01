@@ -15,3 +15,6 @@ tmp/mid-snow-remote/
 tmp/pop-snow-remote/
 tmp/precision-remote/
 tmp/snow-*.log
+/output/
+/outputs/
+/tmp/watch-plan-review-*/

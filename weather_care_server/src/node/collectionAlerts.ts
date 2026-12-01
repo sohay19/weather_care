@@ -53,6 +53,11 @@ export interface SavedData {
 
 const fifteenMinutes = 15 * 60_000;
 const retentionMs = 14 * 86_400_000;
+
+function collectionGraceHours(issue: CollectionIssue): number {
+  if (!hasHourlyCollection(issue)) return 0;
+  return issue.source === 'KHOA_TIDE_OBS' ? 3 : 1;
+}
 const labels: Record<string, string> = {
   GRID_OBSERVATION: '기상청 격자 실황', GRID_OBSERVATION_HISTORY: '기상청 격자 실황 이력',
   NATIONAL_SHORT_FORECAST: '기상청 전국 단기예보', POINT_FORECAST: '기상청 지점 단기예보',
@@ -351,9 +356,13 @@ export function renderCollectionMail(row: MailRow, to: string): ReminderMail {
         gridsBySlot.set(slot, [...new Set([...(gridsBySlot.get(slot) ?? []), ...issue.grids])].sort());
       }
     }
-    const delayed = entries.every(({ issue }) => hasHourlyCollection(issue));
-    lines = [delayed ? '수집 주기가 1시간 이하인 자료 중, 실패 후 1시간 이상 갱신되지 않은 항목입니다.' :
-      '재시도가 차단됐거나 대체 자료를 확보하지 못한 수집 항목입니다.', '',
+    const minimumGrace = Math.min(...entries.map(({ issue }) => collectionGraceHours(issue)));
+    const intro = minimumGrace === 3 ? '실패 후 3시간 이상 실측 조위를 확보하지 못한 항목입니다.' :
+      minimumGrace === 1 ? '수집 주기가 1시간 이하인 자료 중, 실패 후 1시간 이상 갱신되지 않은 항목입니다.' :
+        '재시도가 차단됐거나 대체 자료를 확보하지 못한 수집 항목입니다.';
+    lines = [intro,
+      ...(minimumGrace < 3 && entries.some(({ issue }) => collectionGraceHours(issue) === 3)
+        ? ['실측 조위는 실패 후 3시간이 지나도 자료가 확보되지 않은 경우에 포함합니다.'] : []), '',
       '집계 구간  ' + formatKst(start) + ' ~ ' + formatKst(end) + (parts > 1 ? ' (' + part + '/' + parts + ')' : ''),
       '', ...entries.map(entry => detailLine(entry,
         entry.issue.source === 'GRID_OBSERVATION' && entry.issue.grids.length === 0
@@ -395,8 +404,16 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
   seedBudgetRows?: JournalEntry[];
 }): void {
   const { rows, missingKeys, evidence = [], now, cursor, budgetFor, forecastGaps, coverageFor, updatedFor, seedBudgetRows } = options;
-  const due = (issue: CollectionIssue, bucket: number) => !hasHourlyCollection(issue) ||
-    now >= bucket + fifteenMinutes + HOUR_MS;
+  const due = (issue: CollectionIssue, bucket: number) => {
+    const hours = collectionGraceHours(issue);
+    return hours === 0 || now >= bucket + fifteenMinutes + hours * HOUR_MS;
+  };
+  const unresolvedTideStations = (entry: ReportedIssue): ReportedIssue | undefined => {
+    const { issue } = entry;
+    if (!updatedFor || issue.source !== 'KHOA_TIDE_OBS' || !issue.scopes || issue.scopes.length < 2) return entry;
+    const scopes = issue.scopes.filter(scope => updatedFor({ ...issue, scope, scopes: [scope] }) !== true);
+    return scopes.length ? { ...entry, issue: { ...issue, scope: scopes[0], scopes } } : undefined;
+  };
   const reportable = ({issue:x}: ReportedIssue) => {
     if (hasHourlyCollection(x) && updatedFor) return updatedFor(x) === false;
     const coverage = coverageFor?.(x);
@@ -424,12 +441,14 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
     for (const row of pendingMail) {
       const payload = JSON.parse(String(row.payload)) as { start: number; entries: ReportedIssue[] };
       const entries = payload.entries.flatMap(entry => splitCurrentResponseIssue(entry.issue)
-        .map(issue => ({ ...entry, issue }))).filter(entry => {
+        .map(issue => ({ ...entry, issue }))).flatMap(original => {
+        const entry = unresolvedTideStations(original);
+        if (!entry) return [];
         if (!due(entry.issue, payload.start)) {
           storeDigestIssue(entry);
-          return false;
+          return [];
         }
-        return reportable(entry);
+        return reportable(entry) ? [entry] : [];
       });
       if (!entries.length) db.prepare('DELETE FROM collection_mail WHERE id=?').run(row.id);
       else if (JSON.stringify(entries) !== JSON.stringify(payload.entries)) db.prepare('UPDATE collection_mail SET payload=? WHERE id=?')
@@ -540,8 +559,10 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
         }
       }
       if (!ready.length) continue;
-      const direct = groupDigestSignals(enrichDigestSignals(ready).filter(({ issue }) =>
-        !hasHourlyCollection(issue) || updatedFor?.(issue) !== true));
+      const direct = groupDigestSignals(enrichDigestSignals(ready).flatMap(original => {
+        const entry = unresolvedTideStations(original);
+        return entry && (!hasHourlyCollection(entry.issue) || updatedFor?.(entry.issue) !== true) ? [entry] : [];
+      }));
       for (const {issue:x} of direct) {
         if (!isBudgetReason(x.reason)) continue;
         const {before,latest} = remember(x);
@@ -572,7 +593,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
       const parts = Math.ceil(entries.length / perMail);
       const ids = entries.map(r => [r.issue.source,r.issue.items,r.issue.target,r.issue.grids,r.issue.scope,r.issue.reason].join('|')).join('\n');
       for (let part = 0; part < parts; part++) {
-        const created = start + fifteenMinutes + (entries.some(({ issue }) => hasHourlyCollection(issue)) ? HOUR_MS : 0);
+        const created = start + fifteenMinutes + Math.max(...entries.map(({ issue }) => collectionGraceHours(issue))) * HOUR_MS;
         queue(db, 'missing:' + start + ':' + hash(ids) + ':' + part, 'missing', created,
           { start, end:start+fifteenMinutes, entries:entries.slice(part*perMail,(part+1)*perMail),part:part+1,parts });
       }

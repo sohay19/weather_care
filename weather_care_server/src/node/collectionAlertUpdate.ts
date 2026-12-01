@@ -29,7 +29,6 @@ const hourlySnapshots = new Set([
   'KHOA_TIDE_OBS', 'KHOA_BUOY_OBS', 'KHOA_RIP_CURRENT', 'KWATER_RIVER_LEVEL', 'KWATER_DAM', 'HRFCO_RIVER_FLOW',
 ]);
 const scopedSnapshotFields: Readonly<Record<string, string[]>> = {
-  KHOA_TIDE_OBS: ['tideCm', 'waterTempC', 'currentSpeedMs', 'currentDirectionDeg'],
   KHOA_BUOY_OBS: ['waterTempC', 'currentSpeedCmPerSec', 'currentDirectionDeg'],
   KHOA_RIP_CURRENT: ['riskIndex'],
   KWATER_RIVER_LEVEL: ['levelM', 'flowM3PerSec'],
@@ -143,10 +142,15 @@ export function createCollectionUpdateReader(db: DatabaseSync, now: number) {
 
     if (source === 'GRID_LIGHTNING' || hourlySnapshots.has(source)) {
       const lightning = source === 'GRID_LIGHTNING';
+      const tide = source === 'KHOA_TIDE_OBS';
       const savedSource = lightning ? 'KMA_LIGHTNING' : source;
       const stations = lightning || source === 'HRFCO_RIVER_FLOW' && !scopes.length ? ['ALL'] : scopes;
       if (!stations.length) return undefined;
-      const lower = Number.isFinite(target) ? iso(target) : '';
+      const round = Number.isFinite(target) ? target : tide ? Math.floor(at / HOUR_MS) * HOUR_MS : NaN;
+      const lower = Number.isFinite(round) ? iso(round) : '';
+      // The tide query covers the KST date. The failed round can have data through
+      // its own hour or the preceding hour, up to the start of that same date.
+      const tideEarliest = tide && new Date(round + 9 * HOUR_MS).getUTCHours() === 0 ? round : round - HOUR_MS;
       const rows = db.prepare(`SELECT slot,collected_at,payload FROM grid_extra_snapshots
         WHERE source=? AND target_id=? AND slot>=? AND (collected_at>? OR slot=?) ORDER BY slot DESC`);
       return stations.every(station => rows.all(savedSource, station, lower, iso(at), lower).some(row => {
@@ -158,6 +162,7 @@ export function createCollectionUpdateReader(db: DatabaseSync, now: number) {
           if (!value || typeof value !== 'object') return false;
           const record = value as Record<string, unknown>;
           const observed = observationTimestamp(record.observedAt);
+          if (tide) return observed >= tideEarliest && observed <= round && observed <= now && isNumber(record.tideCm);
           const slot = timestamp(row.slot);
           // A successful refresh of a daily series can still contain only older observations.
           const earliest = source.startsWith('KHOA_') ? slot - HOUR_MS : slot;

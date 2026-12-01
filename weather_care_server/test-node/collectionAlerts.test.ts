@@ -11,6 +11,7 @@ import { createCollectionUpdateReader } from '../src/node/collectionAlertUpdate'
 
 const first = Date.parse('2026-11-30T12:02:00+09:00');
 const startOfDelayedDigest = Date.parse('2026-11-30T13:15:00+09:00');
+const startOfTideDigest = Date.parse('2026-11-30T15:15:00+09:00');
 const unit = 'weather-care-scheduler.service';
 const recipient = 'ops@example.invalid';
 function entry(offset: number, event: LogEvent, key = String(offset)): JournalEntry {
@@ -214,27 +215,63 @@ describe('collection mail', () => {
     expect(mails[0].text).toContain('11:50:00 KST');
   });
 
-  it('keeps the one-hour policy for hourly stations and clears only the refreshed station', async () => {
+  it('gives tide three hours while other hourly stations keep one hour', async () => {
     db.exec('CREATE TABLE grid_extra_snapshots (source TEXT,target_id TEXT,slot TEXT,payload TEXT,collected_at TEXT)');
     const firstSlot = '2026-11-30T03:00:00.000Z';
     const fail = (station: string, offset: number) => entry(offset, {
       event:'grid_extra_collection_failed',source:'KHOA_TIDE_OBS',targetId:station,slot:firstSlot,failureReason:'TIMEOUT',
     });
-    const rows = [fail('A',1),fail('B',2)];
+    const rows = [fail('A',1),fail('B',2),fail('C',3),entry(4,{
+      event:'grid_extra_collection_failed',source:'KHOA_BUOY_OBS',targetId:'BUOY',slot:firstSlot,failureReason:'TIMEOUT',
+    })];
     const collect = (rows: JournalEntry[], now: number) => applyCollectionAlerts(db,{
       rows,now,missingKeys:[],cursor:'two-stations',updatedFor:createCollectionUpdateReader(db,now),
     });
     collect(rows,first+15*60_000);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
     const saved = db.prepare('INSERT INTO grid_extra_snapshots VALUES (?,?,?,?,?)');
-    saved.run('KHOA_TIDE_OBS','A',firstSlot,'[{"observedAt":"2026-11-30 12:00:00","tideCm":"0"}]',
-      new Date(first+20*60_000).toISOString());
-    saved.run('KHOA_TIDE_OBS','B',firstSlot,'[{"observedAt":"2026-11-30 09:00:00","tideCm":"19"}]',
-      new Date(first+20*60_000).toISOString());
     collect([],startOfDelayedDigest);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
+    expect(mails[0].text).toContain('| BUOY |');
+    expect(mails[0].text).not.toContain('실측 조위');
+    const laterSlot = '2026-11-30T05:00:00.000Z';
+    const laterSave = '2026-11-30T05:06:00.000Z';
+    saved.run('KHOA_TIDE_OBS','A',laterSlot,'[{"observedAt":"2026-11-30 11:00:00","tideCm":"0"}]',laterSave);
+    saved.run('KHOA_TIDE_OBS','B',laterSlot,'[{"observedAt":"2026-11-30 13:00:00","tideCm":"19"}]',laterSave);
+    saved.run('KHOA_TIDE_OBS','C',laterSlot,'[{"observedAt":"2026-11-30 12:00:00","waterTempC":10}]',laterSave);
+    collect([],startOfTideDigest-1);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    collect([],startOfTideDigest);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
+    expect(mails[1].text).toContain('실패 후 3시간 이상');
+    expect(mails[1].text).toContain('| B, C |');
+    expect(mails[1].text).not.toContain('| A');
+    expect(db.prepare("SELECT created FROM collection_mail WHERE sent IS NOT NULL ORDER BY created DESC LIMIT 1").get()?.created)
+      .toBe(startOfTideDigest);
+  });
+
+  it('defers an unsent one-hour tide digest and removes a station recovered before retry', async () => {
+    const start = first - 2 * 60_000;
+    const issue = parseCollectionIssue(entry(1,{
+      event:'grid_extra_collection_failed',source:'KHOA_TIDE_OBS',targetId:'A',
+      slot:'2026-11-30T03:00:00.000Z',reason:'GRID_EXTRA_PROVIDER_40',
+    }))!;
+    db.prepare('INSERT INTO collection_mail (id,kind,payload,created) VALUES (?,?,?,?)').run('legacy-tide','missing',
+      JSON.stringify({start,end:start+15*60_000,entries:[{issue:{...issue,scopes:['A','B']},signals:2}],
+        part:1,parts:1}),startOfDelayedDigest);
+    const collect = (now: number, hasA: boolean) => applyCollectionAlerts(db,{
+      rows:[],now,missingKeys:[],cursor:'',updatedFor:x => hasA && (x.scopes ?? [x.scope]).every(s => s === 'A'),
+    });
+    collect(startOfDelayedDigest,false);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    collect(startOfTideDigest,false);
+    const failed = vi.fn(async (_: ReminderMail) => { throw new Error('ESOCKET'); });
+    await expect(deliverCollectionAlerts(db,recipient,failed)).rejects.toThrow('ESOCKET');
+    collect(startOfTideDigest+60_000,true);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[0].text).toContain('| B |');
-    expect(mails[0].text).not.toContain('| A |');
+    expect(mails[0].text).not.toContain('| A');
+    expect(mails[0].messageId).toBe(failed.mock.calls[0][0].messageId);
   });
 });
 

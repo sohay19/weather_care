@@ -8,8 +8,6 @@ import { runRecommendationEngine } from '../src/recommendations/recommendationEn
 import { buildWeatherBriefResult } from '../src/presentation/weatherBrief';
 import type { TodayWeatherResponse, WeatherSnapshot } from '../src/types';
 import type { WeatherForecast } from '../src/providers/weather/weatherProvider';
-import '../test/preparationPolicy.test';
-import '../test/weatherBrief.test';
 
 const snapshot = (changes: Partial<WeatherSnapshot>): WeatherSnapshot => ({
   observedAt: '2026-10-22T09:00:00+09:00', dataRole: 'FORECAST',

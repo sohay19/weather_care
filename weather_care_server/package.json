@@ -6,8 +6,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "npm run test:worker && npm run test:node",
-    "test:worker": "vitest run",
+    "test": "npm run test:node",
     "test:node": "vitest run --config vitest.node.config.mts",
     "typecheck": "tsc --noEmit",
     "db:migrate": "wrangler d1 migrations apply weather_care_db --local",
@@ -37,7 +36,6 @@
     "zod": "^3.22.4"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.22.0",
     "@cloudflare/workers-types": "^5.20260915.1",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.5.2",

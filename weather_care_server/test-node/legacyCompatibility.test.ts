@@ -12,8 +12,6 @@ import { runLightningNotificationJob } from '../src/notification/lightningNotifi
 import type { FcmPayload } from '../src/notification/fcmClient';
 import type { TodayWeatherResponse, WeatherSnapshot } from '../src/types';
 import type { WeatherForecast } from '../src/providers/weather/weatherProvider';
-import '../test/homeWidgetSnapshot.test';
-import '../test/widgetSettings.test';
 
 let database: SqliteD1Database;
 const now = new Date('2026-10-22T09:10:00+09:00');

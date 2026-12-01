@@ -99,14 +99,16 @@ export class KmaWeatherProvider implements WeatherProvider {
   async getLatestForecastByRegion(
     nx: number,
     ny: number,
+    issue?: BaseDateTime,
   ): Promise<WeatherForecast> {
-    return this.loadForecast(nx, ny, false);
+    return this.loadForecast(nx, ny, false, issue);
   }
 
   private async loadForecast(
     nx: number,
     ny: number,
     includeDailyCoverage: boolean,
+    issue?: BaseDateTime,
   ): Promise<WeatherForecast> {
     if (!this.serviceKey) {
       throw new KmaWeatherProviderError('KMA service key is not configured');
@@ -127,7 +129,7 @@ export class KmaWeatherProvider implements WeatherProvider {
     };
 
     const latestPromise = firstAvailableForecastItems(
-      latestBaseDateTimes(now, 4),
+      issue ? [issue] : latestBaseDateTimes(now, 4),
       fetchItems,
     );
     const coverageBases = includeDailyCoverage
@@ -235,9 +237,10 @@ export class KmaWeatherProvider implements WeatherProvider {
 export function latestBaseDateTimes(
   now: Date,
   limit: number,
+  publicationDelayMs = PUBLICATION_DELAY_MS,
 ): BaseDateTime[] {
   const effectiveKst = new Date(
-    now.getTime() + KST_OFFSET_MS - PUBLICATION_DELAY_MS,
+    now.getTime() + KST_OFFSET_MS - publicationDelayMs,
   );
   const candidates: BaseDateTime[] = [];
 

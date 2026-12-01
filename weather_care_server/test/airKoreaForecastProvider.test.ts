@@ -96,6 +96,36 @@ describe('AirKoreaForecastProvider', () => {
     await expect(delayed.getForecastsByAreas()).rejects.toThrow('publication is incomplete');
   });
 
+  it('자정 이후 전국 단기 예보는 직전 발표일로 조회한다', async () => {
+    const grades = AIRKOREA_FORECAST_AREAS.map((area) => `${area}: 보통`).join(',');
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const searchDate = url.searchParams.get('searchDate');
+      if (url.pathname.endsWith('getMinuDustWeekFrcstDspth')) {
+        expect(searchDate).toBe('2026-12-01');
+        return jsonResponse([{ frcstOneDt: '2026-12-04', frcstOneCn: grades }]);
+      }
+      if (searchDate !== '2026-11-30') return jsonResponse([]);
+      return jsonResponse([{
+        dataTime: '2026-11-30 23시 발표',
+        informCode: url.searchParams.get('InformCode'),
+        informData: '2026-12-01',
+        informGrade: grades,
+      }]);
+    });
+    const provider = new AirKoreaForecastProvider({ serviceKey: 'test', fetcher,
+      now: () => new Date('2026-12-01T00:01:00+09:00') });
+
+    const forecasts = await provider.getForecastsByAreas();
+
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(Object.keys(forecasts)).toHaveLength(AIRKOREA_FORECAST_AREAS.length);
+    expect(forecasts['서울']).toEqual(expect.arrayContaining([
+      expect.objectContaining({ date: '20261201', pm10Grade: '보통', pm25Grade: '보통' }),
+      expect.objectContaining({ date: '20261204', pm25Grade: '보통' }),
+    ]));
+  });
+
   it.each([
     ['김포시', 55, 128, '4157000000', '경기북부'], ['구리시', 62, 127, '4131000000', '경기북부'],
     ['남양주시', 64, 128, '4136000000', '경기북부'], ['고양시 일산동구', 56, 129, '4128500000', '경기북부'],

@@ -1,96 +1,55 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCurrentObservationCollectionJob } from '../src/collection/weatherCollectionJob';
-import {
-  collectedCacheKey,
-  getCollectedCache,
-} from '../src/database/collectedWeatherRepository';
-import { getApiHubUsage } from '../src/database/apiUsageRepository';
+import { saveGridObservationSnapshot } from '../src/database/gridObservationRepository';
 import { nodeServerEnv } from '../src/node/runtime';
 import { runSqliteMigrations, SqliteD1Database } from '../src/node/sqliteD1';
 import { observationSnapshot } from './gridObservationFixture';
-import { KmaGridObservationProvider } from '../src/providers/weather/kmaGridObservationProvider';
-import type { UltraShortObservation } from '../src/providers/weather/kmaUltraShortObservationProvider';
+import { KmaGridObservationProvider, latestGridObservationTime } from '../src/providers/weather/kmaGridObservationProvider';
+import { collectGridObservationSnapshot } from '../src/services/gridObservationCache';
 
-describe('현재 관측 재시도', () => {
-  const cleanup: Array<() => void> = [];
+const at = (clock: string) => new Date(`2026-11-30T${clock}:00+09:00`);
+
+describe('격자 정규 수집과 AWS 대체', () => {
+  let database: SqliteD1Database;
+
+  beforeEach(() => {
+    database = new SqliteD1Database(':memory:');
+    runSqliteMigrations(database);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at('11:06'));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
 
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
-    while (cleanup.length > 0) cleanup.pop()?.();
+    database.close();
   });
 
-  it('격자 실패 후 다음 2분 회차에 재시도하고 어제 원본을 한 번 보충한다', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'weather-care-current-retry-'));
-    const database = new SqliteD1Database(join(directory, 'weather-care.sqlite'));
-    cleanup.push(() => {
-      database.close();
-      rmSync(directory, { recursive: true, force: true });
-    });
-    runSqliteMigrations(database);
-    database.sqlite.prepare(
-      `INSERT INTO installation_credentials
-         (installation_id, secret_hash, created_at) VALUES (?, ?, ?)`,
-    ).run('active', 'test-hash', '2026-10-02T00:00:00Z');
-    database.sqlite.prepare(
-      `INSERT INTO installations
-         (installation_id, nx, ny, region_topic, location_mode, timezone,
-          created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run('active', 58, 125, 'region_58_125', 'MANUAL', 'Asia/Seoul',
-      '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z');
-    const env = nodeServerEnv(database, {
-      KMA_APIHUB_KEY: 'test-key',
-      NATIONWIDE_PRECOLLECT_ENABLED: 'false',
-    });
-    const observation: UltraShortObservation = {
-      observedAt: '2026-10-02T11:40:00+09:00',
-      provider: 'KMA_APIHUB_GRID_OBSERVATION',
-      rainDetected: false,
-      temperature: 19.5,
-      humidity: 26,
-      windSpeed: 3.1,
-    };
-    const grid = vi.spyOn(KmaGridObservationProvider.prototype, 'getSnapshot')
-      .mockRejectedValueOnce(new Error('HTTP 504'))
-      .mockRejectedValueOnce(new Error('FILE_UNAVAILABLE'))
-      .mockResolvedValueOnce(observationSnapshot(observation.observedAt, 19.5, 26, 3.1))
-      .mockResolvedValueOnce(observationSnapshot('2026-10-01T11:40:00+09:00'));
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-10-02T02:56:00Z'));
-    const fetcher = vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response('Unavailable', { status: 503 }));
-    const logs: string[] = [];
-    vi.spyOn(console, 'log').mockImplementation((message) => logs.push(message));
+  it('10분 실황은 두 회차 전을 요청하고 실패한 회차를 다시 호출하지 않는다', async () => {
+    const run = at('11:10');
+    const clock = latestGridObservationTime(run, 20);
+    expect(clock.toISOString()).toBe('2026-11-30T10:50:00.000Z');
+    const fetch = vi.spyOn(KmaGridObservationProvider.prototype, 'getSnapshot')
+      .mockRejectedValue(new DOMException('timeout', 'TimeoutError'));
+    const input = {db: nodeServerEnv(database, {}).DB, serviceKey: 'synthetic', clock, once: true};
+    await collectGridObservationSnapshot({...input, now: run});
+    await collectGridObservationSnapshot({...input, now: at('11:20')});
+    expect(fetch).toHaveBeenCalledOnce();
+  });
 
-    await runCurrentObservationCollectionJob(env, new Date('2026-10-02T02:56:00Z'));
-    expect(await getCollectedCache(env.DB, collectedCacheKey.ultraShortObservation(58, 125)))
-      .toBeNull();
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(new URL(String(fetcher.mock.calls[0][0])).pathname).toMatch(/stn_inf\.php$/);
-
-    vi.setSystemTime(new Date('2026-10-02T02:58:00Z'));
-    await runCurrentObservationCollectionJob(env, new Date('2026-10-02T02:58:00Z'));
-    const cached = await getCollectedCache<UltraShortObservation>(
-      env.DB, collectedCacheKey.ultraShortObservation(58, 125),
-    );
-    expect(cached?.value).toMatchObject(observation);
-    expect(grid).toHaveBeenCalledTimes(4);
-    expect(grid.mock.calls.map(([clock]) => clock.toISOString()))
-      .toEqual([
-        '2026-10-02T11:40:00.000Z',
-        '2026-10-02T11:30:00.000Z',
-        '2026-10-02T11:40:00.000Z',
-        '2026-10-01T11:40:00.000Z',
-      ]);
-    expect(grid.mock.calls.every(([, options]) => options?.requiredOnly === true))
-      .toBe(true);
-    expect(fetcher).toHaveBeenCalledTimes(1);
-    await expect(getApiHubUsage(env.DB, new Date('2026-10-02T02:58:00Z')))
-      .resolves.toEqual({ requestCount: 1, responseBytes: 11 });
-    expect(logs.some((line) => line.includes('"missing":1'))).toBe(true);
-    expect(logs.some((line) => line.includes('"stored":1'))).toBe(true);
+  it('유효한 격자가 없을 때만 AWS를 호출하며 3분 뒤 한 번 더 시도한다', async () => {
+    const env = nodeServerEnv(database, { KMA_APIHUB_KEY: 'synthetic' });
+    await saveGridObservationSnapshot(env.DB, observationSnapshot('2026-11-30T08:10:00+09:00'), at('11:06'));
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('Unavailable', { status: 503 }));
+    for (const clock of ['11:06', '11:12', '11:14', '11:15', '11:18']) {
+      vi.setSystemTime(at(clock));
+      await runCurrentObservationCollectionJob(env, at(clock));
+      const calls = clock <= '11:06' ? 0 : clock < '11:15' ? 1 : 2;
+      expect(fetch).toHaveBeenCalledTimes(calls);
+    }
+    expect(fetch.mock.calls.every(([url]) => new URL(String(url)).pathname.endsWith('/stn_inf.php'))).toBe(true);
   });
 });

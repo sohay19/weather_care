@@ -86,17 +86,20 @@ import {
 import {
   reserveMonthlyRequestBudget,
 } from '../database/apiUsageRepository';
-import { collectGridObservationSnapshot, backfillGridObservationHistory } from '../services/gridObservationCache';
+import { collectGridObservationSnapshot } from '../services/gridObservationCache';
 import { hasFreshGridObservationSnapshot, readCurrentGridObservation } from '../database/gridObservationRepository';
 import { collectAwsHourlyFallback } from '../services/awsHourlyFallback';
 import { archiveActiveDailyHumidity } from '../services/dailyHumidityHistory';
 import { providerErrorDiagnostic, safeErrorName } from '../observability/providerErrorDiagnostics';
 import {
+  claimPublicationAttempt,
   compactIssueToIso,
+  FORECAST_RETRY_MS,
   latestAirKoreaForecastIssue,
   latestRadarProductVersion,
   pollingWindowVersion,
   previousKoreanDate,
+  scheduledPublicationAttempt,
 } from './sourcePublicationSchedule';
 import type {
   CollectedWarningBundle,
@@ -135,7 +138,6 @@ export async function runWeatherCollectionJob(
   // 수집 단위는 전국 원본이다. 등록된 설치나 대표 격자 목록의 유무와 무관하다.
   if (options.collectCore !== false) {
     await collectUltraShortObservations(env, activeRegions, now, activeRegions);
-    await backfillGridObservationHistory(weatherDatabase(env), env.KMA_APIHUB_KEY, now);
     await archiveActiveDailyHumidity(weatherDatabase(env), now, activeRegions).catch(error =>
       logCollectionFailure('daily_humidity_archive', error));
     await collectNationwideAirQuality(env, now);
@@ -167,22 +169,30 @@ export async function runCurrentObservationCollectionJob(
   env: ServerEnv,
   now = new Date(),
 ): Promise<void> {
-  if (!weatherDatabase(env) || env.WEATHER_COLLECTION_ENABLED === 'false') return;
-  const activeRegions = distinctRegions(await loadCollectionTargets(env));
-  await collectUltraShortObservations(env, activeRegions, now, activeRegions, true);
+  if (!weatherDatabase(env) || !env.KMA_APIHUB_KEY || env.WEATHER_COLLECTION_ENABLED === 'false') return;
+  const db = weatherDatabase(env);
+  const active = distinctRegions(await loadCollectionTargets(env));
+  if (await hasFreshGridObservationSnapshot(db, now)) {
+    if (!active.length) return;
+    const observations = await Promise.all(active.map(({nx, ny}) => readCurrentGridObservation(db, nx, ny, now)));
+    if (observations.every(Boolean)) return;
+  }
+  await collectAwsHourlyFallback(db, env.KMA_APIHUB_KEY, now)
+    .catch((error) => logCollectionFailure('aws_hourly_fallback', error));
 }
 
 export async function collectSupportedMidTermForecasts(
   env: ServerEnv,
   now = new Date(),
 ): Promise<void> {
-  const expectedIssue = latestMidTermIssueTimes(now, 1)[0];
+  const expectedIssue = latestMidTermIssueTimes(new Date(now.getTime() - FORECAST_RETRY_MS), 1)[0];
+  const attempt = scheduledPublicationAttempt(expectedIssue, now, 24, 10);
   const sourceVersion = `DATA_GO_KR:${expectedIssue}`;
-  if (!expectedIssue || await collectedSourceVersionIsCurrent(
+  if (!attempt || await collectedSourceVersionIsCurrent(
     weatherDatabase(env),
     'KMA_MID_TERM_SUPPORTED_REGIONS',
     sourceVersion,
-  )) return;
+  ) || !await claimPublicationAttempt(weatherDatabase(env), 'MID_TERM_COLLECTION_' + expectedIssue, attempt, now)) return;
 
   const regions = supportedKmaMidTermRegionIds();
   let completed = 0;
@@ -195,6 +205,7 @@ export async function collectSupportedMidTermForecasts(
         serviceKey: env.KMA_SERVICE_KEY,
         region,
         now,
+        collection: { issue: expectedIssue, attempt },
       });
       if (hydrated.issueTime === expectedIssue && hydrated.days.length > 0) {
         completed += 1;
@@ -235,6 +246,10 @@ async function collectNationwideAirForecast(
   const issue = latestAirKoreaForecastIssue(now);
   if (!forceRefresh && cached?.status === 'AVAILABLE' &&
       nationwideAirForecastIsUsable(cached.value, now)) return cached.value;
+  const attempt = scheduledPublicationAttempt(issue, now, 6);
+  if (!attempt || !await claimPublicationAttempt(weatherDatabase(env), 'AIR_FORECAST_ATTEMPT_' + issue, attempt, now)) {
+    return cached?.value ?? null;
+  }
   try {
     const areas = await new AirKoreaForecastProvider({
       serviceKey: env.KMA_SERVICE_KEY, now: () => now,
@@ -341,29 +356,17 @@ async function collectUltraShortObservations(
   regions: readonly CollectionTarget[],
   now: Date,
   activeRegions: readonly CollectionTarget[] = [],
-  fastRetry = false,
 ): Promise<void> {
   if (!env.KMA_APIHUB_KEY) return;
-  const targetClock = latestGridObservationTime(now);
+  const targetClock = latestGridObservationTime(now, 20);
   const expectedObservedAt = gridObservationKoreanIso(targetClock);
   const latest = await collectGridObservationSnapshot({
     db: weatherDatabase(env), serviceKey: env.KMA_APIHUB_KEY, clock: targetClock, now,
-    requiredOnly: fastRetry, fastRetry,
+    once: true,
   });
   const exact = latest ? observationsFromGridSnapshot(latest, regions) : new Map<string, UltraShortObservation>();
   const pending = regions.filter(({ nx, ny }) => !exact.has(`${nx}:${ny}`));
-  // 최신 격자에 값이 없으면 먼저 이전 격자 회차를 확인한다.
-  const previous = pending.length > 0 || !latest ? await collectGridObservationSnapshot({
-    db: weatherDatabase(env), serviceKey: env.KMA_APIHUB_KEY,
-    clock: new Date(targetClock.getTime() - 10 * 60 * 1000), now,
-    requiredOnly: fastRetry, fastRetry,
-  }) : null;
   const db = weatherDatabase(env);
-  if (!latest && !previous && !await hasFreshGridObservationSnapshot(db, now)) {
-    await collectAwsHourlyFallback(db, env.KMA_APIHUB_KEY, now)
-      .catch((error) => logCollectionFailure('aws_hourly_fallback', error));
-  }
-  const previousValues = previous ? observationsFromGridSnapshot(previous, pending) : new Map<string, UltraShortObservation>();
   const historicalClocks = new Set<number>();
   let stored = 0;
   const missing: string[] = [];
@@ -371,7 +374,7 @@ async function collectUltraShortObservations(
   const activeKeys = new Set(activeRegions.map(({ nx, ny }) => `${nx}:${ny}`));
   for (const region of regions) {
     const key = `${region.nx}:${region.ny}`;
-    const value = exact.get(key) ?? previousValues.get(key);
+    const value = exact.get(key);
     const record = value ? { value, status: 'AVAILABLE' as const, updatedAt: now.toISOString() }
       : await readCurrentGridObservation(weatherDatabase(env), region.nx, region.ny, now);
     if (!record) {
@@ -391,12 +394,12 @@ async function collectUltraShortObservations(
   if (latest) historicalClocks.add(Date.parse(latest.observedAt) - 24 * 60 * 60 * 1000);
   // 어제 원본은 중앙에서 회차당 한 번만 보충한다. 앱 요청에서는 외부 API를 호출하지 않는다.
   for (const instant of historicalClocks) {
-    await collectGridObservationSnapshot({ db: weatherDatabase(env), serviceKey: env.KMA_APIHUB_KEY,
-      clock: new Date(instant + 9 * 60 * 60 * 1000), now, requiredOnly: true, historical: true });
+    await collectGridObservationSnapshot({ db, serviceKey: env.KMA_APIHUB_KEY,
+      clock: new Date(instant + 9 * 60 * 60 * 1000), now, requiredOnly: true, historical: true, once: true });
   }
   console.log(JSON.stringify({ event: 'current_observation_collection_completed',
     targetObservedAt: expectedObservedAt, regions: regions.length, pending: pending.length,
-    latestGridCount: exact.size, previousGridCount: previousValues.size, stored,
+    latestGridCount: exact.size, previousGridCount: stored - exact.size, stored,
     missing: missing.length, missingSample: missing.slice(0, 10),
     activeMissing: missing.filter((key) => activeKeys.has(key)).slice(0, 50) }));
   if (expiredActive.length > 0) console.error(JSON.stringify({
@@ -414,14 +417,14 @@ async function collectNationwidePrecipitation(
   if (!forceSourceRefresh &&
       now.getUTCMinutes() % 30 < 15 &&
       await getNationwidePrecipitation(weatherDatabase(env), now) !== null) return true;
-  const sourceVersion = latestRadarProductVersion(
-    new Date(now.getTime() - 5 * 60 * 1000),
-  );
+  const sourceVersion = latestRadarProductVersion(now);
   if (!forceSourceRefresh && await collectedSourceVersionIsCurrent(
     weatherDatabase(env),
     'NATIONWIDE_PRECIPITATION_15_MINUTES',
     sourceVersion,
   )) return await getNationwidePrecipitation(weatherDatabase(env), now) !== null;
+  if (!await claimPublicationAttempt(weatherDatabase(env), 'RADAR_ATTEMPT_' + sourceVersion,
+    new Date(compactIssueToIso(sourceVersion)), now)) return false;
   try {
     const snapshot = await new KmaPrecipitationObservationProvider({
       serviceKey: env.KMA_APIHUB_KEY!,
@@ -563,13 +566,14 @@ async function collectCurrentVisibility(
   forceSourceRefresh = false,
 ): Promise<void> {
   if (!env.KMA_APIHUB_KEY) return;
-  const currentHour = latestVisibilityKoreanHour(now);
+  const currentHour = latestVisibilityKoreanHour(now, 2);
   const sourceVersion = ultraShortKoreanIso(currentHour);
   if (!forceSourceRefresh && await collectedSourceVersionIsCurrent(
     weatherDatabase(env),
     'ASOS_VISIBILITY_HOURLY',
     sourceVersion,
   )) return;
+  if (!await claimPublicationAttempt(weatherDatabase(env), 'VISIBILITY_ATTEMPT_' + sourceVersion, new Date(sourceVersion), now)) return;
   try {
     const provider = new KmaHourlyObservationProvider({
       serviceKey: env.KMA_APIHUB_KEY,

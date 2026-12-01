@@ -10,7 +10,7 @@ import { DISTANT_OBSERVATION_KM, greatCircleDistanceKm } from './nearbyGridObser
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const PUBLICATION_DELAY_MS = 5 * 60_000;
-const MAX_AGE_MS = HOUR_MS + PUBLICATION_DELAY_MS;
+const MAX_AGE_MS = 3 * HOUR_MS;
 const CACHE_TYPE = 'COLLECTED_AWS_HOURLY_FALLBACK';
 const ROOT_URL = 'https://apihub.kma.go.kr/api/typ01';
 const observationKey = (at: number) => `AWS_HOURLY_OBSERVATION_${koreanClock(at)}`;
@@ -113,7 +113,7 @@ async function loadOrCollect<T extends unknown[]>(
       ON CONFLICT(cache_key) DO UPDATE SET payload = CAST(weather_cache.payload AS INTEGER) + 1,
         updated_at = excluded.updated_at
       WHERE CAST(weather_cache.payload AS INTEGER) < 2 AND weather_cache.updated_at <= ?`)
-    .bind(attemptKey, attemptKey, now.toISOString(), new Date(now.getTime() - 15 * 60_000).toISOString()).run();
+    .bind(attemptKey, attemptKey, now.toISOString(), new Date(now.getTime() - 3 * 60_000).toISOString()).run();
   if (!attempt.meta.changes) return null;
   try {
     const params = new URLSearchParams({ ...query, authKey: serviceKey.trim() });

@@ -6,16 +6,14 @@ import {
 import type { UltraShortObservation } from '../providers/weather/kmaUltraShortObservationProvider';
 import { nearestGridObservation } from '../services/nearbyGridObservation';
 
-const MAX_AGE_MS = 30 * 60 * 1000;
+export const GRID_OBSERVATION_MAX_AGE_MS = 3 * 60 * 60 * 1000;
 export const GRID_HISTORY_RETENTION_MS = 72 * 60 * 60 * 1000;
 const snapshots = new WeakMap<D1Database, Map<string, CollectedCacheRecord<GridObservationSnapshot>>>();
 
 export async function hasFreshGridObservationSnapshot(db: D1Database, now: Date): Promise<boolean> {
   const target = Date.parse(gridObservationKoreanIso(latestGridObservationTime(now)));
-  for (let at = target; at >= now.getTime() - MAX_AGE_MS; at -= 10 * 60 * 1000) {
-    if (await getGridObservationSnapshot(db, new Date(at).toISOString())) return true;
-  }
-  return false;
+  return !!await db.prepare('SELECT observed_at FROM grid_observation_snapshots WHERE observed_at BETWEEN ? AND ? LIMIT 1')
+    .bind(new Date(now.getTime() - GRID_OBSERVATION_MAX_AGE_MS).toISOString(), new Date(target).toISOString()).first();
 }
 
 export async function saveGridObservationSnapshot(
@@ -72,7 +70,7 @@ export function currentGridObservationIsUsable(
   const target = Date.parse(gridObservationKoreanIso(latestGridObservationTime(now)));
   const temperature = record.value.temperature;
   return Number.isFinite(at) && at % (10 * 60 * 1000) === 0 &&
-    record.value.sourceLocation?.type !== 'STATION' && at <= target && at >= now.getTime() - MAX_AGE_MS &&
+    record.value.sourceLocation?.type !== 'STATION' && at <= target && at >= now.getTime() - GRID_OBSERVATION_MAX_AGE_MS &&
     temperature !== undefined && Number.isFinite(temperature) && temperature >= -80 && temperature <= 60;
 }
 
@@ -82,13 +80,17 @@ export async function readCurrentGridObservation(
 ): Promise<CollectedCacheRecord<UltraShortObservation> | null> {
   const target = Date.parse(gridObservationKoreanIso(latestGridObservationTime(now)));
   let selected: CollectedCacheRecord<UltraShortObservation> | null = null;
-  const available: CollectedCacheRecord<GridObservationSnapshot>[] = [];
-  // 30분 유효범위 안에서 정확히 이전 10분 슬롯부터 읽는다.
-  for (let at = target; at >= now.getTime() - MAX_AGE_MS; at -= 10 * 60 * 1000) {
-    const snapshot = await getGridObservationSnapshot(db, new Date(at).toISOString());
-    if (snapshot) available.push(snapshot);
+  let nearby: CollectedCacheRecord<UltraShortObservation> | null = null;
+  const times = await db.prepare('SELECT observed_at FROM grid_observation_snapshots WHERE observed_at BETWEEN ? AND ? ORDER BY observed_at DESC')
+    .bind(new Date(now.getTime() - GRID_OBSERVATION_MAX_AGE_MS).toISOString(), new Date(target).toISOString()).all<{observed_at: string}>();
+  for (const {observed_at} of times.results) {
+    const snapshot = await getGridObservationSnapshot(db, observed_at);
     const value = snapshot && observationsFromGridSnapshot(snapshot.value, [{ nx, ny }]).get(`${nx}:${ny}`);
     if (value) { selected = { value, status: 'AVAILABLE', updatedAt: snapshot!.updatedAt }; break; }
+    if (!nearby && snapshot) {
+      const fallback = nearestGridObservation(snapshot.value, nx, ny, coordinates);
+      if (fallback) nearby = { value: fallback, status: 'AVAILABLE', updatedAt: snapshot.updatedAt };
+    }
   }
   // 배포 직후 기존 정상 격자 캐시는 원본 이력이 생기기 전까지 재사용한다.
   const legacy = await getCollectedCache<UltraShortObservation>(db, collectedCacheKey.ultraShortObservation(nx, ny));
@@ -96,12 +98,7 @@ export async function readCurrentGridObservation(
   const exactLocation = !location || (location.type === 'GRID' && location.nx === nx && location.ny === ny);
   if (exactLocation && currentGridObservationIsUsable(legacy, now) &&
       (!selected || Date.parse(legacy!.value.observedAt) > Date.parse(selected.value.observedAt))) return legacy;
-  if (selected) return selected;
-  for (const snapshot of available) {
-    const value = nearestGridObservation(snapshot.value, nx, ny, coordinates);
-    if (value) return { value, status: 'AVAILABLE', updatedAt: snapshot.updatedAt };
-  }
-  return null;
+  return selected ?? nearby;
 }
 
 export function isValidGridObservationSnapshot(value: GridObservationSnapshot): boolean {

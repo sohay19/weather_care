@@ -1,6 +1,7 @@
 import { latestBaseDateTimes } from './kmaWeatherProvider';
 import { parseKmaGridObservationPayload, type ParsedGrid } from './kmaGridObservationProvider';
 import { isRoadIceSeason } from '../road/kmaRoadIceProvider';
+import { HOUR_MS } from '../../collection/sourcePublicationSchedule';
 
 export const NATIONAL_FORECAST_VARIABLES = ['TMP', 'REH', 'WSD', 'VEC', 'SKY', 'PTY', 'POP', 'PCP', 'SNO'] as const;
 // 풍향 파일이 늦거나 미제공이어도 같은 발표의 나머지 예보를 보존한다.
@@ -8,12 +9,22 @@ export const NATIONAL_FORECAST_REQUIRED_VARIABLES = NATIONAL_FORECAST_VARIABLES.
 export type NationalForecastVariable = typeof NATIONAL_FORECAST_VARIABLES[number] | 'TMN' | 'TMX';
 export interface NationalForecastRequest { issue: string; valid: string; variable: NationalForecastVariable }
 
+export function nationwideForecastSchedule(now: Date) {
+  const winter = isRoadIceSeason(now);
+  const fullHours = winter ? [17] : [5, 17];
+  const available = latestBaseDateTimes(now, 16, HOUR_MS);
+  const full = available.find((base) => fullHours.includes(Number(base.baseTime.slice(0, 2))))!;
+  const coverage = available.find((base) => base.baseTime === '0200')!;
+  return {
+    issue: available[0].baseDate + available[0].baseTime.slice(0, 2),
+    fullIssue: full.baseDate + full.baseTime.slice(0, 2),
+    coverageIssue: coverage.baseDate + '02',
+    fullPeriodHours: winter ? 24 : 12,
+  };
+}
+
 export function nationwideForecastPlan(now: Date): NationalForecastRequest[] {
-  const latest = latestBaseDateTimes(now, 1)[0];
-  const issue = `${latest.baseDate}${latest.baseTime.slice(0, 2)}`;
-  const fullHours = isRoadIceSeason(now) ? [17] : [5, 17];
-  const full = latestBaseDateTimes(now, 16).find((base) => fullHours.includes(Number(base.baseTime.slice(0, 2))))!;
-  const fullIssue = `${full.baseDate}${full.baseTime.slice(0, 2)}`;
+  const {issue, fullIssue, coverageIssue} = nationwideForecastSchedule(now);
   const requests: NationalForecastRequest[] = [];
   const todayStart = compactClock(issue); todayStart.setUTCHours(0, 0, 0, 0);
   for (const [base, nearOnly] of [[issue, true], [fullIssue, false]] as const) {
@@ -41,11 +52,10 @@ export function nationwideForecastPlan(now: Date): NationalForecastRequest[] {
     if (hour.getUTCHours() === 6 || hour.getUTCHours() === 15) requests.push({ issue,
       valid: compactTime(hour), variable: hour.getUTCHours() === 6 ? 'TMN' : 'TMX' });
   }
-  const coverage = latestBaseDateTimes(now, 16).find((base) => base.baseTime === '0200')!;
   for (const [variable, hour] of [['TMN', 6], ['TMX', 15]] as const) {
     const valid = compactClock(issue); valid.setUTCHours(hour, 0, 0, 0);
-    const coverageClock = compactClock(coverage.baseDate + '02');
-    if (valid > coverageClock) requests.push({ issue: coverage.baseDate + '02', valid: compactTime(valid), variable });
+    const coverageClock = compactClock(coverageIssue);
+    if (valid > coverageClock) requests.push({ issue: coverageIssue, valid: compactTime(valid), variable });
   }
   return [...new Map(requests.map((r) => [`${r.issue}:${r.valid}:${r.variable}`, r])).values()];
 }

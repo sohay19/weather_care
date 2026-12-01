@@ -1,6 +1,5 @@
 import { unzlibSync, zlibSync } from 'fflate';
 import {
-  cacheRecordIsFresh,
   getCollectedCache,
   saveCollectedCache,
 } from './collectedWeatherRepository';
@@ -9,7 +8,7 @@ import type { NationwidePrecipitationSnapshot } from '../providers/precipitation
 export const NATIONWIDE_PRECIPITATION_CACHE_KEY = 'COLLECTED_NATIONWIDE_PRECIPITATION';
 const CHUNK_TYPE = 'COLLECTED_NATIONWIDE_PRECIPITATION_CHUNK';
 const CHUNK_LENGTH = 500_000;
-const MAX_AGE_MS = 40 * 60 * 1000;
+export const NATIONWIDE_PRECIPITATION_MAX_AGE_MS = 3 * 60 * 60 * 1000;
 
 interface Manifest {
   version: string;
@@ -51,8 +50,9 @@ export async function getNationwidePrecipitation(
 ): Promise<NationwidePrecipitationSnapshot | null> {
   if (!db) return null;
   const manifest = await getCollectedCache<Manifest>(db, NATIONWIDE_PRECIPITATION_CACHE_KEY);
-  if (manifest?.status !== 'AVAILABLE' ||
-      !cacheRecordIsFresh(manifest, MAX_AGE_MS, now)) return null;
+  if (manifest?.status !== 'AVAILABLE') return null;
+  const age = now.getTime() - Date.parse(manifest.value.observedAt);
+  if (!Number.isFinite(age) || age < 0 || age > NATIONWIDE_PRECIPITATION_MAX_AGE_MS) return null;
   const key = `${manifest.value.version}:${manifest.updatedAt}`;
   const cached = loaded.get(db);
   if (cached?.key === key) return cached.snapshot;

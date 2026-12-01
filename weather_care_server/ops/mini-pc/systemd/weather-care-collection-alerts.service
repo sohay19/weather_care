@@ -1,0 +1,21 @@
+[Unit]
+Description=날씨챙겨 수집 장애 메일
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=weather-care
+Group=weather-care
+SupplementaryGroups=systemd-journal
+EnvironmentFile=/etc/weather-care/api-renewal.env
+LoadCredential=collection.env:/etc/weather-care/weather-care.env
+ExecStart=/usr/local/bin/node /opt/weather-care-collection-alerts/monitor.cjs
+TimeoutStartSec=4min
+StateDirectory=weather-care-collection-alerts
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict

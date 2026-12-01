@@ -18,6 +18,7 @@ import {
 import { reserveMidTermRequest } from '../database/apiUsageRepository';
 import { providerErrorDiagnostic } from '../observability/providerErrorDiagnostics';
 import { administrativeAreaForLocation, type NationwideLocation } from '../regions/nationwideLocation';
+import { claimPublicationAttempt, compactIssueToIso, HOUR_MS } from '../collection/sourcePublicationSchedule';
 
 export type MidTermCacheStatus =
   | 'HIT'
@@ -56,7 +57,11 @@ export async function readCachedMidTermForecast(input: {
   const region = resolveKmaMidTermLocation({ ...input.location,
     nx: -1, ny: -1, adminCode: input.location.adminCode ?? area?.[0], regionName: area?.[1] ?? input.location.regionName });
   if (!region || !input.db) return { days: [], region: region ?? emptyRegion(), cacheStatus: 'UNAVAILABLE' };
+  // 기존 06·18시 기준에서 읽던 세 회차의 보존 범위는 유지한다.
+  const oldSlot = Math.floor((input.now.getTime() - 9.5 * HOUR_MS) / (12 * HOUR_MS)) * 12 * HOUR_MS;
+  const oldCutoff = oldSlot + 9 * HOUR_MS - 24 * HOUR_MS;
   for (const issueTime of latestMidTermIssueTimes(input.now, 3)) {
+    if (Date.parse(compactIssueToIso(issueTime)) < oldCutoff) continue;
     const [temperature, land] = await Promise.all([
       getCollectedCache<MidTermSourceRecord>(input.db, collectedCacheKey.midTermTemperature(region.temperatureRegionId, issueTime)),
       region.landRegionId ? getCollectedCache<MidTermSourceRecord>(input.db, collectedCacheKey.midTermLand(region.landRegionId, issueTime)) : null,
@@ -86,6 +91,7 @@ export async function hydrateResolvedMidTermForecast(input: {
   serviceKey?: string;
   region: KmaMidTermRegionIds;
   now?: Date;
+  collection?: { issue: string; attempt: Date };
 }): Promise<MidTermForecastHydration> {
   const now = input.now ?? new Date();
   const provider = new KmaMidTermProvider({
@@ -94,7 +100,7 @@ export async function hydrateResolvedMidTermForecast(input: {
     timeoutMs: 30_000,
     fetcher: midTermPortalFetch(input.db),
   });
-  const issueTimes = latestMidTermIssueTimes(now, 3);
+  const issueTimes = input.collection ? [input.collection.issue] : latestMidTermIssueTimes(now, 3);
 
   for (let issueIndex = 0; issueIndex < issueTimes.length; issueIndex += 1) {
     const issueTime = issueTimes[issueIndex];
@@ -110,6 +116,7 @@ export async function hydrateResolvedMidTermForecast(input: {
           regionId: input.region.temperatureRegionId,
           issueTime,
           now,
+          attempt: input.collection?.attempt,
           fetch: () => provider.getTemperature(
             input.region.temperatureRegionId,
             issueTime,
@@ -126,6 +133,7 @@ export async function hydrateResolvedMidTermForecast(input: {
               regionId: input.region.landRegionId,
               issueTime,
               now,
+              attempt: input.collection?.attempt,
               fetch: () => provider.getLandForecast(
                 input.region.landRegionId!,
                 issueTime,
@@ -169,6 +177,7 @@ async function loadMidTermSource(input: {
   regionId: string;
   issueTime: string;
   now: Date;
+  attempt?: Date;
   fetch: () => Promise<KmaMidTermItem>;
 }): Promise<SourceLoadResult> {
   const cached = await getCollectedCache<MidTermSourceRecord>(input.db, input.key);
@@ -197,6 +206,9 @@ async function loadMidTermSource(input: {
     );
     if (afterLease?.status === 'AVAILABLE' && afterLease.value.provider === 'KMA_DATA_GO_KR') {
       return { item: afterLease.value.item, refreshed: false };
+    }
+    if (input.attempt && !await claimPublicationAttempt(input.db, 'MID_TERM_ATTEMPT_' + input.key, input.attempt, input.now)) {
+      throw new Error('Mid-term source already checked in this window');
     }
     const item = await input.fetch();
     await saveCollectedCache<MidTermSourceRecord>(input.db, {

@@ -135,7 +135,8 @@ router.use('*', async (c, next) => {
   await next();
 });
 const TODAY_OPTIONAL_PROVIDER_BUDGET_MS = 3_500;
-const CURRENT_OBSERVATION_DELAYED_AGE_MS = 20 * 60 * 1000;
+const GRID_OBSERVATION_DELAYED_AGE_MS = 30 * 60 * 1000;
+const AWS_OBSERVATION_DELAYED_AGE_MS = 65 * 60 * 1000;
 // A cold 13 MB radar composite regularly needs more than the shared 3.5 s
 // optional-source deadline. Keep it within the app's 20 s API timeout.
 const CURRENT_PRECIPITATION_PROVIDER_BUDGET_MS = 8_000;
@@ -1154,7 +1155,7 @@ export function currentFromUltraShortObservation(
     qualityFlags: [
       ...(forecast.qualityFlags ?? []),
       ...(observation.qualityFlags ?? []),
-      ...(observationAge > CURRENT_OBSERVATION_DELAYED_AGE_MS
+      ...(observationAge > (awsFallback ? AWS_OBSERVATION_DELAYED_AGE_MS : GRID_OBSERVATION_DELAYED_AGE_MS)
         ? ['SOURCE_DELAYED']
         : []),
       'SKY_FROM_FORECAST',

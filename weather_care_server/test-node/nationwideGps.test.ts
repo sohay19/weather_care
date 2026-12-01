@@ -156,8 +156,8 @@ describe('전국 GPS 데이터 계약', () => {
   });
 
   it('겨울 먼 예보는 하루 한 번, 가까운 24시간은 최신 발표를 쓰고 연장일 비발표 시각을 요청하지 않는다', () => {
-    const a = nationwideForecastPlan(new Date('2026-12-04T08:30:00+09:00'));
-    const b = nationwideForecastPlan(new Date('2026-12-04T11:30:00+09:00'));
+    const a = nationwideForecastPlan(new Date('2026-12-04T09:00:00+09:00'));
+    const b = nationwideForecastPlan(new Date('2026-12-04T12:00:00+09:00'));
     expect(new Set(a.filter((r) => r.variable === 'TMP').map((r) => r.issue))).toEqual(new Set(['2026120408', '2026120317']));
     expect(new Set(b.filter((r) => r.variable === 'TMP').map((r) => r.issue))).toEqual(new Set(['2026120411', '2026120317']));
     expect(a.some((r) => r.issue === '2026120317' && r.valid === '2026120701')).toBe(false);
@@ -165,8 +165,8 @@ describe('전국 GPS 데이터 계약', () => {
   });
 
   it.each([
-    ['2026-10-09T05:30:00+09:00', '2026100905', '2026101200', '2026101203', '2026101300'],
-    ['2026-10-09T17:30:00+09:00', '2026100917', '2026101300', '2026101303', '2026101400'],
+    ['2026-10-09T06:00:00+09:00', '2026100905', '2026101200', '2026101203', '2026101300'],
+    ['2026-10-09T18:00:00+09:00', '2026100917', '2026101300', '2026101303', '2026101400'],
     ['2026-12-04T08:30:00+09:00', '2026120317', '2026120700', '2026120703', '2026120800'],
   ])('05·17시 연장 풍향만 제외하고 정상 풍향과 연장 필수8항목을 보존한다: %s', (at, issue, boundary, first, last) => {
     const plan = nationwideForecastPlan(new Date(at)).filter((r) => r.issue === issue);

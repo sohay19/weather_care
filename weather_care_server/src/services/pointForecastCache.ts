@@ -2,11 +2,12 @@ import { KmaWeatherProvider, latestBaseDateTimes } from '../providers/weather/km
 import type { WeatherForecast } from '../providers/weather/weatherProvider';
 import { getCollectedCache, saveCollectedCache, cacheRecordIsFresh } from '../database/collectedWeatherRepository';
 import { missingLandForecastGrids } from '../database/nationwideForecastRepository';
-import { getGridObservationSnapshot } from '../database/gridObservationRepository';
+import { getGridObservationSnapshot, GRID_OBSERVATION_MAX_AGE_MS } from '../database/gridObservationRepository';
 import { gridObservationKoreanIso, latestGridObservationTime, observationsFromGridSnapshot } from '../providers/weather/kmaGridObservationProvider';
 import { reservePointForecastRequest } from '../database/apiUsageRepository';
 import { providerErrorDiagnostic } from '../observability/providerErrorDiagnostics';
 import { mapWithConcurrency } from '../utils/concurrencyLimiter';
+import { compactIssueToIso, HOUR_MS, scheduledPublicationAttempt } from '../collection/sourcePublicationSchedule';
 
 interface Grid { nx: number; ny: number }
 interface PointForecast { nx: number; ny: number; forecast: WeatherForecast; version?: number }
@@ -22,14 +23,17 @@ export async function readPointForecast(db: D1Database | undefined, nx: number, 
   const latest = latestBaseDateTimes(now, 1)[0];
   const issue = `${forecast?.baseDate}${forecast?.baseTime}`;
   if (!/^\d{12}$/.test(issue) || issue > latest.baseDate + latest.baseTime ||
+      now.getTime() - Date.parse(compactIssueToIso(issue)) > 6 * HOUR_MS ||
       !Array.isArray(forecast.hourly) || !forecast.hourly.some((slot) => usableCore(slot) && Date.parse(slot.observedAt) >= now.getTime() - 30 * 60_000)) return undefined;
   return forecast;
 }
 
 export async function collectPointForecasts(db: D1Database, serviceKey: string, now: Date, activeTargets?: Grid[]): Promise<void> {
   if (!serviceKey.trim()) throw new Error('KMA service key is not configured');
-  const base = latestBaseDateTimes(now, 1)[0];
+  const base = latestBaseDateTimes(now, 1, HOUR_MS)[0];
   const issue = base.baseDate + base.baseTime;
+  const attempt = scheduledPublicationAttempt(issue, now, 3);
+  if (!attempt) return;
   const version = await db.prepare('SELECT version FROM administrative_boundary_dataset WHERE singleton=1').first<{ version: string }>();
   const targetKey = `POINT_FORECAST_TARGETS_${issue}`;
   const cachedTargets = await getCollectedCache<{ grids: Grid[]; boundaryVersion?: string; forecastChecked?: boolean }>(db, targetKey);
@@ -43,7 +47,7 @@ export async function collectPointForecasts(db: D1Database, serviceKey: string, 
     // 지속적인 실황 공간 결측 격자도 정확한 지점 예보를 미리 확보한다.
     let snapshot: Awaited<ReturnType<typeof getGridObservationSnapshot>> = null;
     const targetAt = Date.parse(gridObservationKoreanIso(latestGridObservationTime(now)));
-    for (let at = targetAt; !snapshot && at >= now.getTime()-30*60_000; at -= 10*60_000) {
+    for (let at = targetAt; !snapshot && at >= now.getTime()-GRID_OBSERVATION_MAX_AGE_MS; at -= 10*60_000) {
       snapshot = await getGridObservationSnapshot(db, new Date(at).toISOString());
     }
     const observations = snapshot && observationsFromGridSnapshot(snapshot.value, targets);
@@ -65,15 +69,15 @@ export async function collectPointForecasts(db: D1Database, serviceKey: string, 
     const acquired = await db.prepare(`INSERT INTO weather_cache(cache_key,region_id,nx,ny,cache_type,payload,status,updated_at)
       VALUES(?,?,?,?, 'POINT_FORECAST_ATTEMPT',?,'AVAILABLE',?) ON CONFLICT(cache_key) DO UPDATE SET
       payload=json_object('owner',?,'attempts',json_extract(weather_cache.payload,'$.attempts')+1),updated_at=excluded.updated_at
-      WHERE weather_cache.updated_at <= ? AND json_extract(weather_cache.payload,'$.attempts') < 3`)
+      WHERE weather_cache.updated_at < ?`)
       .bind(lease, lease, nx, ny, JSON.stringify({ owner, attempts: 1 }), now.toISOString(), owner,
-        new Date(now.getTime() - 10 * 60_000).toISOString()).run();
+        attempt.toISOString()).run();
     if (!acquired.meta.changes) return;
     const started = performance.now();
     try {
       const forecast = await new KmaWeatherProvider({ serviceKey, now: () => now, timeoutMs: 30_000,
         fetcher: pointForecastFetch(db),
-      }).getForecastByRegion(nx, ny);
+      }).getLatestForecastByRegion(nx, ny, base);
       if (forecast.baseDate + forecast.baseTime !== issue || !forecast.hourly.some(usableCore)) throw new Error('Point forecast has no usable current issue');
       for (const slot of [forecast.current, ...forecast.hourly, ...forecast.timelineHourly ?? []]) {
         slot.provider = 'KMA_DATA_GO_KR';

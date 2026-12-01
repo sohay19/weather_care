@@ -77,7 +77,8 @@ it('어제 다른 관측소만 있으면 비교하지 않고 새 격자 실황�
   expect(await (await router.request(request, {}, { DB: db })).json()).toMatchObject({
     comparisonAvailable: false, reason: 'HISTORICAL_AWS_OBSERVATION_UNAVAILABLE',
   });
-  expect(await readCurrentWeatherObservation(db, 60, 127, new Date('2026-11-10T10:06:00+09:00'))).toBeNull();
+  expect(await readCurrentWeatherObservation(db, 60, 127, new Date('2026-11-10T12:00:00+09:00'))).not.toBeNull();
+  expect(await readCurrentWeatherObservation(db, 60, 127, new Date('2026-11-10T12:00:01+09:00'))).toBeNull();
   expect(await readCurrentWeatherObservation(db, 98, 76, now)).toBeNull();
   await saveGridObservationSnapshot(db, observationSnapshot('2026-11-10T09:00:00+09:00', 4), now);
   expect((await readCurrentWeatherObservation(db, 60, 127, now))?.value).toMatchObject({

@@ -1,8 +1,10 @@
 import { gzipSync, gunzipSync } from 'fflate';
 import { buildForecastFromItems, latestBaseDateTimes, type KmaForecastItem } from '../providers/weather/kmaWeatherProvider';
-import { NATIONAL_FORECAST_VARIABLES, NATIONAL_FORECAST_REQUIRED_VARIABLES, isExtendedForecast, type NationalForecastRequest, type NationalForecastVariable } from '../providers/weather/kmaNationwideForecastProvider';
+import { compactClock, compactTime, NATIONAL_FORECAST_VARIABLES, NATIONAL_FORECAST_REQUIRED_VARIABLES,
+  isExtendedForecast, nationwideForecastSchedule, type NationalForecastRequest, type NationalForecastVariable } from '../providers/weather/kmaNationwideForecastProvider';
 import type { ParsedGrid } from '../providers/weather/kmaGridObservationProvider';
 import type { WeatherForecast } from '../providers/weather/weatherProvider';
+import { HOUR_MS } from '../collection/sourcePublicationSchedule';
 
 interface FieldRow { issue: string; valid: string; variable: NationalForecastVariable; payload: string; updatedAt: string }
 const decoded = new Map<string, DataView>();
@@ -35,14 +37,23 @@ export async function readNationwideForecast(db: D1Database | undefined, nx: num
   const start = new Date(now.getTime() + 9 * 3_600_000); start.setUTCHours(0, 0, 0, 0);
   const latest = latestBaseDateTimes(now, 1)[0];
   const cutoff = latest.baseDate + latest.baseTime.slice(0, 2);
+  const oldestIssue = new Date(Math.ceil((now.getTime() + 3 * HOUR_MS) / HOUR_MS) * HOUR_MS).toISOString().replace(/[-:T]/g, '').slice(0, 10);
+  const full = nationwideForecastSchedule(now);
+  const fullThreshold = compactTime(new Date(compactClock(full.issue).getTime() + 24 * HOUR_MS));
+  const oldestFullIssue = full.fullPeriodHours === 24 ? '' :
+    compactTime(new Date(Math.ceil((now.getTime() - 15 * HOUR_MS) / HOUR_MS) * HOUR_MS));
+  const morningFullHour = full.fullPeriodHours === 24 ? '17' : '05';
   const index = (ny - 1) * 149 + nx - 1;
   const blockCells = Math.min(BLOCK_CELLS, 37_697 - Math.floor(index / BLOCK_CELLS) * BLOCK_CELLS);
   const results = await db.prepare(`SELECT issue_time AS issue,valid_time AS valid,variable,
     json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, ?) AS payload,updated_at AS updatedAt
     FROM nationwide_forecast_fields WHERE valid_time BETWEEN ? AND ? AND issue_time <= ?
+      AND (issue_time >= ? OR (substr(issue_time,-2) IN (?, '17') AND issue_time >= ? AND valid_time > ?)
+        OR (issue_time = ? AND variable IN ('TMN','TMX')))
     ORDER BY valid_time,issue_time DESC`)
     .bind(`$.blocks[${Math.floor(index / BLOCK_CELLS)}]`, start.toISOString().replace(/[-:T]/g, '').slice(0, 10),
-      new Date(start.getTime() + 5 * 86_400_000).toISOString().replace(/[-:T]/g, '').slice(0, 10), cutoff).all<FieldRow>();
+      new Date(start.getTime() + 5 * 86_400_000).toISOString().replace(/[-:T]/g, '').slice(0, 10), cutoff,
+      oldestIssue, morningFullHour, oldestFullIssue, fullThreshold, full.coverageIssue).all<FieldRow>();
   const slots = new Map<string, Map<string, FieldRow[]>>();
   for (const row of results.results) {
     const byIssue = slots.get(row.valid) ?? new Map<string, FieldRow[]>();

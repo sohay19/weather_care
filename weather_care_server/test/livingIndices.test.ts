@@ -10,10 +10,14 @@ function cacheDb(): D1Database {
           return {
             async first() { return rows.get(String(args[0])) ?? null; },
             async run() {
-              if (sql.startsWith('INSERT')) rows.set(String(args[0]), {
-                payload: String(args[5]), status: 'AVAILABLE', updatedAt: String(args[6]),
+              const scheduled = sql.includes("'NATIONAL_SOURCE_LEASE'");
+              const key = String(args[0]);
+              if (scheduled && (rows.get(key)?.updatedAt ?? '') >= String(args[3])) return { success: true, meta: { changes: 0 } };
+              if (sql.startsWith('INSERT')) rows.set(key, {
+                payload: scheduled ? '{}' : String(args[5]), status: 'AVAILABLE',
+                updatedAt: String(args[scheduled ? 2 : 6]),
               });
-              return { success: true };
+              return { success: true, meta: { changes: 1 } };
             },
           };
         },
@@ -25,7 +29,7 @@ function cacheDb(): D1Database {
 describe('Today 꽃가루·대기정체 공식 지수', () => {
   it('가을 잡초류와 대기정체 단계를 수집해 행정구역별로 읽는다', async () => {
     const db = cacheDb();
-    const now = new Date('2026-10-13T03:10:00Z');
+    const now = new Date('2026-10-13T04:10:00Z');
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       expect(url.searchParams.get('areaNo')).toBe('');
@@ -59,7 +63,7 @@ describe('Today 꽃가루·대기정체 공식 지수', () => {
 
   it('봄에는 참나무와 소나무의 단계를 섞지 않고 보존한다', async () => {
     const db = cacheDb();
-    const now = new Date('2026-05-13T03:10:00Z');
+    const now = new Date('2026-05-13T04:10:00Z');
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       const level = url.pathname.includes('Oak') ? '3' : '1';
@@ -79,7 +83,7 @@ describe('Today 꽃가루·대기정체 공식 지수', () => {
 
   it('빈 꽃가루 원본을 낮음으로 읽지 않는다', async () => {
     const db = cacheDb();
-    const now = new Date('2026-10-13T03:10:00Z');
+    const now = new Date('2026-10-13T04:10:00Z');
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
       return Response.json({ response: { header: { resultCode: '00' }, body: {

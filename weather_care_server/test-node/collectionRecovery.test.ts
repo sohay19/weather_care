@@ -95,7 +95,7 @@ describe('APIHub 보호 예산',()=>{
 describe('지역별 대기질 재시도',()=>{
   function mockCatalog(){return vi.spyOn(AirKoreaAirQualityProvider.prototype,'getStationCatalog').mockResolvedValue({
     fetchedAt:now.toISOString(),stations:AIRKOREA_PROVINCES.map(stationName=>({stationName,latitude:37.5,longitude:127}))});}
-  it('한 도의 시간초과에도 나머지 성공을 저장하고 정상 도를 다시 요청하지 않는다',async()=>{
+  it('한 도의 시간초과에도 나머지 성공을 저장하고 해당 시간에는 다시 요청하지 않는다',async()=>{
     mockCatalog();const provider=vi.spyOn(AirKoreaAirQualityProvider.prototype,'getProvinceMeasurements').mockImplementation(async province=>{
       if(province==='경기')throw new DOMException('timeout','TimeoutError');
       return [{stationName:province,observedAt:now.toISOString(),pm10:20,pm25:10,ozone:0.02}];
@@ -103,7 +103,7 @@ describe('지역별 대기질 재시도',()=>{
     const result=await collectNationwideAirQuality(env(),now);expect(result!.observations).toHaveLength(16);
     provider.mockClear();await collectNationwideAirQuality(env(),new Date(now.getTime()+60_000));expect(provider).not.toHaveBeenCalled();
     await collectNationwideAirQuality(env(),new Date(now.getTime()+6*60_000));
-    expect(provider).toHaveBeenCalledOnce();expect(provider).toHaveBeenCalledWith('경기');
+    expect(provider).not.toHaveBeenCalled();
   });
   it('429 이후 대기열을 중단하고 Retry-After 2시간 동안 재요청하지 않는다',async()=>{
     mockCatalog();const provider=vi.spyOn(AirKoreaAirQualityProvider.prototype,'getProvinceMeasurements').mockRejectedValue(
@@ -133,7 +133,7 @@ describe('지역별 대기질 재시도',()=>{
     const snapshot={catalog:{fetchedAt:now.toISOString(),stations:[
       {stationName:'A',latitude:37.5,longitude:127},{stationName:'B',latitude:37.6,longitude:127}]},collectedAt:now.toISOString(),observations:[
       {stationName:'A',observedAt:new Date(now.getTime()-3*3_600_000-1).toISOString(),pm10:20},
-      {stationName:'B',observedAt:now.toISOString(),pm10:10}]};
+      {stationName:'B',observedAt:new Date(now.getTime()-2*3_600_000).toISOString(),pm10:10}]};
     expect(nearestNationwideAirQuality(snapshot,37.5,127,now)!.stationName).toBe('B');
   });
 });

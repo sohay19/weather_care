@@ -205,9 +205,10 @@ export class KmaUvProvider implements UvProvider {
 export function latestUvPublicationTimes(
   now: Date,
   limit: number,
+  publicationDelayMs = PUBLICATION_DELAY_MS,
 ): string[] {
   const effectiveKst = new Date(
-    now.getTime() + KST_OFFSET_MS - PUBLICATION_DELAY_MS,
+    now.getTime() + KST_OFFSET_MS - publicationDelayMs,
   );
   const flooredHour =
     Math.floor(effectiveKst.getUTCHours() / PUBLICATION_INTERVAL_HOURS) *

@@ -246,7 +246,7 @@ describe('수집된 환경 자료의 현재 유효성', () => {
       uv: { areaNo: '4111000000', provider: 'KMA_LIVING_INDEX_V5',
         issuedAt: '2026-08-21T09:00:00+09:00',
         points: [{ forecastAt: '2026-08-21T09:00:00+09:00', uvIndex: 4 }] },
-      airQuality: { observedAt: '2026-08-21T10:00:00+09:00', stationName: '수원',
+      airQuality: { observedAt: '2026-08-21T08:00:00+09:00', stationName: '수원',
         pm10: 20, pm25: 10, ozone: 0.02, provider: 'AIRKOREA' },
       sources: {
         uv: { provider: 'KMA_LIVING_INDEX_V5', state: 'CACHED', cachedAt: now.toISOString() },
@@ -313,8 +313,10 @@ describe('수집된 환경 자료의 현재 유효성', () => {
       catalog: { fetchedAt: now.toISOString(),
         stations: [{ stationName: '현재 위치', latitude: 37.26, longitude: 127.02 }] },
       observations: [{ ...bundle().airQuality!, stationName: '현재 위치',
-        observedAt: '2026-08-21T09:00:00+09:00', pm10: 40 }] };
-    expect(currentEnvironmentalData(bundle(), now, snapshot,
+        observedAt: '2026-08-21T08:00:00+09:00', pm10: 40 }] };
+    const representative = bundle();
+    representative.airQuality!.observedAt = '2026-08-21T10:00:00+09:00';
+    expect(currentEnvironmentalData(representative, now, snapshot,
       { latitude: 37.26, longitude: 127.02 }).airQuality)
       .toMatchObject({ stationName: '현재 위치', pm10: 40 });
   });

@@ -87,6 +87,45 @@ describe('전국 실황 원본·이력', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it('401 이후 다른 격자 회차도 막고 실패 응답에서 정확히 11분 뒤 다시 요청한다', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const db = asD1Database(database);
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+      .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+      .mockResolvedValueOnce(new Response('Gateway timeout', { status: 504 }));
+    const collect = (scheduledAt: string, responseAt = scheduledAt) => {
+      const scheduled = new Date(scheduledAt);
+      vi.setSystemTime(new Date(responseAt));
+      return collectGridObservationSnapshot({ db, serviceKey: 'test', now: scheduled,
+        clock: latestGridObservationTime(scheduled), requiredOnly: true });
+    };
+
+    await collect('2026-10-04T11:54:00+09:00', '2026-10-04T11:54:05+09:00');
+    await collect('2026-10-04T12:05:04+09:00');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await collect('2026-10-04T12:05:05+09:00');
+    await collect('2026-10-04T12:16:04+09:00');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await collect('2026-10-04T12:16:05+09:00');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('403은 기존처럼 이후 격자 회차에도 인증 차단을 유지한다', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const db = asD1Database(database);
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => new Response('Forbidden', { status: 403 }));
+    vi.setSystemTime(now);
+    await collectGridObservationSnapshot({ db, serviceKey: 'test', now,
+      clock: latestGridObservationTime(now), requiredOnly: true });
+    const later = new Date(now.getTime() + 60 * 60_000);
+    vi.setSystemTime(later);
+    await collectGridObservationSnapshot({ db, serviceKey: 'test', now: later,
+      clock: latestGridObservationTime(later), requiredOnly: true });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('전국 핵심 입력이 완전히 비어 있으면 성공 캐시로 고정하지 않는다', async () => {
     const db = asD1Database(database);
     const snapshot = observationSnapshot(at);

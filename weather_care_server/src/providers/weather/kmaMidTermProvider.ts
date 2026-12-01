@@ -173,7 +173,9 @@ export function latestMidTermIssueTimes(now: Date, limit: number): string[] {
     for (const hour of [18, 6]) {
       if (dayOffset === 0 && hour > effectiveKst.getUTCHours()) continue;
       date.setUTCHours(hour, 0, 0, 0);
-      candidates.push(compactIssueTime(date));
+      const issue = compactIssueTime(date);
+      if (hour === 6 && issue >= '202611260600') continue;
+      candidates.push(issue);
       if (candidates.length === limit) break;
     }
   }

@@ -230,7 +230,7 @@ it('통합 관측소 코드로 K-water 이력을 읽고 같은 시각에는 HRFC
   expect(shared.records.map((r: any) => r.values.levelM)).toEqual([1, 3]);
   expect(shared.records.map((r: any) => r.provider)).toEqual(['한강홍수통제소', 'K-water']);
   expect((await read('9000266')).records).toEqual([
-    { time: '2026-10-21T00:00:00+09:00', values: { levelM: 5, flowM3PerSec: 6 }, provider: 'K-water' },
+    { time: '2026-10-21T00:00:00+09:00', values: { levelM: 5, flowM3PerSec: 6 }, provider: 'K-water', currentMaxAgeSeconds: 10_800 },
   ]);
   expect((await read('900026')).records).toEqual([]);
 });

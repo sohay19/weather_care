@@ -1,5 +1,28 @@
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
+export const HOUR_MS = 60 * MINUTE_MS;
+export const FORECAST_RETRY_MS = 30 * MINUTE_MS;
+
+export function scheduledPublicationAttempt(
+  issue: string, now: Date, periodHours: number, maxRetries?: number,
+): Date | undefined {
+  const published = Date.parse(compactIssueToIso(issue));
+  const elapsed = now.getTime() - published;
+  if (elapsed < HOUR_MS || elapsed >= periodHours * HOUR_MS) return undefined;
+  const retry = Math.floor((elapsed - HOUR_MS) / FORECAST_RETRY_MS);
+  if (maxRetries !== undefined && retry > maxRetries) return undefined;
+  return new Date(published + HOUR_MS + retry * FORECAST_RETRY_MS);
+}
+
+export async function claimPublicationAttempt(db: D1Database, key: string, windowStart: Date, now: Date) {
+  const result = await db.prepare(`INSERT INTO weather_cache
+    (cache_key,region_id,nx,ny,cache_type,payload,status,updated_at)
+    VALUES (?,?,0,0,'NATIONAL_SOURCE_LEASE','{}','AVAILABLE',?)
+    ON CONFLICT(cache_key) DO UPDATE SET updated_at=excluded.updated_at
+    WHERE weather_cache.updated_at < ?`)
+    .bind(key, key, now.toISOString(), windowStart.toISOString()).run();
+  return !!result.meta.changes;
+}
 
 export function pollingWindowVersion(now: Date, intervalMinutes: number): string {
   if (!Number.isInteger(intervalMinutes) || intervalMinutes <= 0) {
@@ -35,7 +58,7 @@ export function compactIssueToIso(issueTime: string): string {
 }
 
 export function latestAirKoreaForecastIssue(now: Date): string {
-  const effective = new Date(now.getTime() + KST_OFFSET_MS - 30 * MINUTE_MS);
+  const effective = new Date(now.getTime() + KST_OFFSET_MS - HOUR_MS);
   const hours = [5, 11, 17, 23];
   const currentMinutes = effective.getUTCHours() * 60 + effective.getUTCMinutes();
   const hour = [...hours].reverse().find((candidate) => candidate * 60 <= currentMinutes);

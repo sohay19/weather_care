@@ -49,8 +49,8 @@ describe('GPS 인근 실황 보충', () => {
     expect(value?.sourceLocation?.distanceKm).toBeGreaterThan(20);
     expect(value?.qualityFlags).toContain('DISTANT_GRID_OBSERVATION');
   });
-  it('30분 초과 자료와 현재 슬롯을 사용하지 않고 정상 인근값이 없으면 unavailable로 둔다', async () => {
-    const db=asD1Database(database), old=snapshot('2026-10-09T11:20:00+09:00'), future=snapshot('2026-10-09T11:50:00+09:00');
+  it('3시간 초과 자료와 현재 슬롯을 사용하지 않고 정상 인근값이 없으면 unavailable로 둔다', async () => {
+    const db=asD1Database(database), old=snapshot('2026-10-09T08:40:00+09:00'), future=snapshot('2026-10-09T11:50:00+09:00');
     setCell(old,61,121);setCell(future,61,121);
     await saveGridObservationSnapshot(db,old,now);await saveGridObservationSnapshot(db,future,now);
     expect(await readCurrentGridObservation(db,60,121,now)).toBeNull();

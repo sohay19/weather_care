@@ -44,7 +44,7 @@ describe('대표 격자와 무관한 전국 원본 수집', () => {
     await runWeatherCollectionJob(env, { now: new Date('2026-10-04T09:00:00+09:00'), collectCore: false, collectHourlyObservations: true });
     await runWeatherCollectionJob(env, { now: new Date('2026-10-04T09:59:59+09:00'), collectCore: false, collectHourlyObservations: true });
     expect(source).toHaveBeenCalledOnce();
-    expect(source).toHaveBeenCalledWith(new Date('2026-10-04T08:00:00Z'), { includeVisibility: true });
+    expect(source).toHaveBeenCalledWith(new Date('2026-10-04T07:00:00Z'), { includeVisibility: true });
     expect((await readNationwideVisibility(env.DB, { nx: 60, ny: 121, coordinates: { latitude: 37.25, longitude: 127 } }, now))?.stationId).toBe('A');
     expect((await readNationwideVisibility(env.DB, { nx: 60, ny: 121, coordinates: { latitude: 37.29, longitude: 127 } }, now))?.stationId).toBe('B');
     expect(database.sqlite.prepare("SELECT COUNT(*) AS n FROM weather_cache WHERE cache_type='COLLECTED_VISIBILITY'").get()).toEqual({ n: 0 });
@@ -148,7 +148,7 @@ it('설치 없는 전체 수집에서도 전국 항목을 갱신하고 대기질
   expect(database.sqlite.prepare("SELECT COUNT(*) AS n FROM api_usage_daily WHERE provider='SNOW_TOTAL'").get()).toEqual({ n: 0 });
   expect(forecast).toHaveBeenCalledTimes(2);
   expect(living).toHaveBeenCalledTimes(2);
-  expect(uv).toHaveBeenCalledTimes(2);
+  expect(uv).toHaveBeenCalledOnce();
   expect(catalog).toHaveBeenCalledOnce();
   expect(air).toHaveBeenCalledTimes(AIRKOREA_PROVINCES.length * 2);
   expect(globalThis.fetch).not.toHaveBeenCalled();

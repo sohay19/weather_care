@@ -11,7 +11,7 @@ import { missingLandForecastGrids, saveNationwideForecastField } from '../src/da
 import { NATIONAL_FORECAST_REQUIRED_VARIABLES } from '../src/providers/weather/kmaNationwideForecastProvider';
 
 let database: SqliteD1Database;
-const now = new Date('2026-10-09T11:54:00+09:00');
+const now = new Date('2026-10-09T12:00:00+09:00');
 const base = { baseDate:'20261009',baseTime:'1100' };
 const grid = { nx:48,ny:29 };
 function items(values = {TMP:'24',REH:'60',WSD:'2',SKY:'1',PTY:'0'}): KmaForecastItem[] {
@@ -34,10 +34,10 @@ afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();database.close();});
 describe('결측 격자 공공데이터 예보 캐시',()=>{
   it('설치·대표 지역 참고가 없어도 육지와 겹치는 격자를 수집하고 동시·반복 요청은 한 번만 호출한다',async()=>{
     const db=asD1Database(database);
-    const provider=vi.spyOn(KmaWeatherProvider.prototype,'getForecastByRegion').mockResolvedValue(forecast());
+    const provider=vi.spyOn(KmaWeatherProvider.prototype,'getLatestForecastByRegion').mockResolvedValue(forecast());
     await Promise.all([collectPointForecasts(db,'synthetic',now),collectPointForecasts(db,'synthetic',now)]);
     await collectPointForecasts(db,'synthetic',now);
-    expect(provider).toHaveBeenCalledExactlyOnceWith(grid.nx,grid.ny);
+    expect(provider).toHaveBeenCalledExactlyOnceWith(grid.nx,grid.ny,base);
     expect((await readPointForecast(db,grid.nx,grid.ny,now))?.current).toMatchObject({temperature:24,provider:'KMA_DATA_GO_KR',sourceLocation:{...grid,locationMatch:'EXACT_GRID'}});
     const fetcher=vi.spyOn(globalThis,'fetch');
     expect((await readNationwideRegion(db,grid,now))?.value.forecast.current.temperature).toBe(24);
@@ -46,12 +46,12 @@ describe('결측 격자 공공데이터 예보 캐시',()=>{
     expect((await readNationwideRegion(db,grid,now))?.native).toBe(true);
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it('시간초과 재시도는 회차·격자별 3회로 제한하고 기존 캐시를 삭제하지 않는다',async()=>{
+  it('시간초과는 30분마다 다음 발표 이전까지만 재시도하고 기존 캐시를 유지한다',async()=>{
     const db=asD1Database(database), old={...forecast(),baseTime:'0800'};
     await saveCollectedCache(db,{key:`COLLECTED_POINT_FORECAST_${grid.nx}_${grid.ny}`,type:'COLLECTED_POINT_FORECAST',value:{...grid,forecast:old},updatedAt:now});
-    const provider=vi.spyOn(KmaWeatherProvider.prototype,'getForecastByRegion').mockRejectedValue(new DOMException('timeout','TimeoutError'));
-    for(let i=0;i<4;i++)await collectPointForecasts(db,'synthetic',new Date(now.getTime()+i*10*60_000));
-    expect(provider).toHaveBeenCalledTimes(3);
+    const provider=vi.spyOn(KmaWeatherProvider.prototype,'getLatestForecastByRegion').mockRejectedValue(new DOMException('timeout','TimeoutError'));
+    for(let i=0;i<=12;i++)await collectPointForecasts(db,'synthetic',new Date(now.getTime()+i*10*60_000));
+    expect(provider).toHaveBeenCalledTimes(4);
     expect((await readPointForecast(db,grid.nx,grid.ny,now))?.current.temperature).toBe(24);
   });
   it('잘못된 격자·6시간 초과·미발표 회차 캐시는 채택하지 않는다',async()=>{

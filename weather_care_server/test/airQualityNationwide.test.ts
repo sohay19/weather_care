@@ -60,7 +60,7 @@ describe('nationwide air-quality resolution', () => {
       expect(url.pathname).toContain('getCtprvnRltmMesureDnsty');
       expect(url.searchParams.get('sidoName')).toBe('서울');
       return response([{
-        stationName: '서울 테스트', dataTime: '2026-09-10 18:00',
+        stationName: '서울 테스트', dataTime: '2026-09-10 16:00',
         pm10Value: '31', pm25Value: '12', o3Value: '0.028',
       }]);
     });

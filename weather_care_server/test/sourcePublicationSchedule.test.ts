@@ -27,10 +27,10 @@ describe('source publication schedule', () => {
 
   it('uses the latest AirKorea issue after its publication delay', () => {
     expect(latestAirKoreaForecastIssue(
-      new Date('2026-09-17T08:29:59.999Z'),
+      new Date('2026-09-17T08:59:59.999Z'),
     )).toBe('202609171100');
     expect(latestAirKoreaForecastIssue(
-      new Date('2026-09-17T08:30:00.000Z'),
+      new Date('2026-09-17T09:00:00.000Z'),
     )).toBe('202609171700');
   });
 

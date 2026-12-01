@@ -16,7 +16,7 @@ import {
 export const RADAR_COLLECTION_CRON = '2-59/15 * * * *';
 export const ROAD_ICE_COLLECTION_CRON = '7-59/30 * * * *';
 export const CORE_COLLECTION_CRON = '*/10 * * * *';
-export const CURRENT_OBSERVATION_CRON = '*/2 * * * *';
+export const CURRENT_OBSERVATION_CRON = '6-59/3 * * * *';
 export const GRID_HOURLY_CRON = '6 * * * *';
 export const GRID_LIGHTNING_CRON = '5-59/10 * * * *';
 export const GRID_RIVER_FLOW_CRON = '19 * * * *';
@@ -78,9 +78,7 @@ export async function runScheduledJobs(
     return;
   }
   if (cron === CURRENT_OBSERVATION_CRON) {
-    if (now.getUTCMinutes() % 10 !== 0) {
-      await runCurrentObservationCollectionJob(env, now);
-    }
+    await runCurrentObservationCollectionJob(env, now);
     return;
   }
   await Promise.all([

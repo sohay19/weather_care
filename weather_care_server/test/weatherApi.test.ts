@@ -246,7 +246,7 @@ describe('fast Main weather', () => {
     }
   });
 
-  it('marks 20~30 minute observations delayed and rejects older values', () => {
+  it('keeps the planned 20-minute observation fresh and expires observations after three hours', () => {
     const forecast = snapshot(15, { temperature: 21 });
     const value = {
       observedAt: '2026-08-20T15:10:00+09:00',
@@ -260,15 +260,18 @@ describe('fast Main weather', () => {
     const delayed = currentFromUltraShortObservation(
       forecast,
       { status: 'AVAILABLE', updatedAt: value.observedAt, value },
-      new Date('2026-08-20T15:35:00+09:00'),
+      new Date('2026-08-20T15:41:00+09:00'),
     );
     expect(delayed.temperature).toBe(25);
     expect(delayed.qualityFlags).toContain('SOURCE_DELAYED');
+    expect(currentFromUltraShortObservation(forecast,
+      { status: 'AVAILABLE', updatedAt: value.observedAt, value },
+      new Date('2026-08-20T15:35:00+09:00')).qualityFlags).not.toContain('SOURCE_DELAYED');
 
     const unavailable = currentFromUltraShortObservation(
       forecast,
       { status: 'AVAILABLE', updatedAt: value.observedAt, value },
-      new Date('2026-08-20T15:41:00+09:00'),
+      new Date('2026-08-20T18:10:01+09:00'),
     );
     expect(unavailable.temperature).toBeUndefined();
     expect(unavailable.qualityFlags).toContain('CURRENT_OBSERVATION_UNAVAILABLE');

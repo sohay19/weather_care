@@ -9,26 +9,30 @@ import { providerErrorDiagnostic } from '../observability/providerErrorDiagnosti
 
 // T1H 30초 + 나머지 병렬 30초 + 저장 시간보다 길게 잡고, 중단된 작업은 2분 후 재시도한다.
 const LEASE_MS = 2 * 60 * 1000;
+const AUTHORIZATION_RETRY_MS = 11 * 60_000;
+const authorizationRetryKey = 'GRID_OBSERVATION_AUTHORIZATION_RETRY';
 interface ObservationRetry { observedAt: string; attempts: number; nextRetryAt: string }
 const partialKey = (at: string) => `GRID_OBSERVATION_PARTIAL_${new Date(at).toISOString()}`;
 const retryKey = (at: string) => `GRID_OBSERVATION_RETRY_${new Date(at).toISOString()}`;
 
 export async function collectGridObservationSnapshot(input: {
   db: D1Database; serviceKey: string; clock: Date; now: Date;
-  requiredOnly?: boolean; historical?: boolean; fastRetry?: boolean; backfill?: boolean;
+  requiredOnly?: boolean; historical?: boolean; fastRetry?: boolean; backfill?: boolean; once?: boolean;
 }): Promise<GridObservationSnapshot | null> {
   const at = input.clock.getTime()-9*3_600_000;
   if (!Number.isFinite(at) || at < input.now.getTime()-72*3_600_000 || at > input.now.getTime()-10*60_000) {
     throw new RangeError('GRID_OBSERVATION_OUTSIDE_COLLECTION_WINDOW');
   }
   if (await getCollectedCache(input.db,'GRID_OBSERVATION_AUTHORIZATION_BLOCK')) return null;
+  const authorizationRetry = await getCollectedCache<{ retryAt: string }>(input.db, authorizationRetryKey);
+  if (authorizationRetry && Date.parse(authorizationRetry.value.retryAt) > input.now.getTime()) return null;
   const observedAt = gridObservationKoreanIso(input.clock);
   let cached = await getGridObservationSnapshot(input.db, observedAt);
   const requiredOnly = input.requiredOnly && !(input.fastRetry && cached && !snapshotCoversRequest(cached.value, false));
   if (cached && snapshotCoversRequest(cached.value, requiredOnly)) {
     return cached.value;
   }
-  const retry = await getCollectedCache<ObservationRetry>(input.db, retryKey(observedAt));
+  const retry = input.once ? null : await getCollectedCache<ObservationRetry>(input.db, retryKey(observedAt));
   if (retry && Date.parse(retry.value.nextRetryAt) > input.now.getTime()) return cached?.value ?? null;
   const key = collectedCacheKey.fetchLease(`GRID_OBSERVATION_${observedAt}`);
   const owner = crypto.randomUUID();
@@ -45,6 +49,17 @@ export async function collectGridObservationSnapshot(input: {
     if (cached && snapshotCoversRequest(cached.value, requiredOnly)) {
       await input.db.prepare('DELETE FROM weather_cache WHERE cache_key = ? AND payload = ?').bind(key, owner).run();
       return cached.value;
+    }
+    if (input.once) {
+      const attemptKey = 'GRID_OBSERVATION_ONCE_' + observedAt;
+      const first = await input.db.prepare(`INSERT OR IGNORE INTO weather_cache
+        (cache_key,region_id,nx,ny,cache_type,payload,status,updated_at)
+        VALUES (?,?,0,0,'NATIONAL_SOURCE_LEASE','{}','AVAILABLE',?)`)
+        .bind(attemptKey, attemptKey, input.now.toISOString()).run();
+      if (!first.meta.changes) {
+        await input.db.prepare('DELETE FROM weather_cache WHERE cache_key = ? AND payload = ?').bind(key, owner).run();
+        return cached?.value ?? null;
+      }
     }
     const provider = input.historical ? 'GRID_OBSERVATION_HISTORY' : input.fastRetry
       ? 'GRID_OBSERVATION_FAST_RETRY' : 'GRID_OBSERVATION_10_MINUTES';
@@ -78,7 +93,7 @@ export async function collectGridObservationSnapshot(input: {
         input.db.prepare('DELETE FROM weather_cache WHERE cache_key=?').bind(partialKey(observedAt)),
         input.db.prepare('DELETE FROM weather_cache WHERE cache_key=?').bind(retryKey(observedAt)),
       ]);
-    } else await scheduleRetry(input.db, observedAt, input.now, retry?.value.attempts ?? 0);
+    } else if (!input.once) await scheduleRetry(input.db, observedAt, input.now, retry?.value.attempts ?? 0);
     console.log(JSON.stringify({ event: 'grid_observation_snapshot_saved', observedAt,
       historical: !!input.historical, gridCount: 149 * 253,
       audit }));
@@ -86,14 +101,24 @@ export async function collectGridObservationSnapshot(input: {
     return snapshot;
   } catch (error) {
     // 실패 파일은 2/4/8분부터 최대 6시간 간격, 예산 차단은 한도 회복 시각까지 대기한다.
+    const diagnostic = providerErrorDiagnostic(error);
+    const unauthorized = diagnostic.failureReason === 'AUTHORIZATION_FAILED' && diagnostic.httpStatus === 401;
+    const authorizationRetryAt = unauthorized && !input.once
+      ? new Date(Date.now() + AUTHORIZATION_RETRY_MS).toISOString() : undefined;
     console.error(JSON.stringify({ event: 'grid_observation_snapshot_failed', observedAt,
-      historical: !!input.historical, ...providerErrorDiagnostic(error) }));
+      historical: !!input.historical, ...diagnostic, authorizationRetryAt }));
+    if (authorizationRetryAt) {
+      await saveCollectedCache(input.db, { key: authorizationRetryKey, type: 'PROVIDER_AUTHORIZATION_RETRY',
+        value: { retryAt: authorizationRetryAt }, updatedAt: input.now });
+      return cached?.value ?? null;
+    }
+    if (unauthorized) return cached?.value ?? null;
     const nextRetryAt = (error as {nextRetryAt?:number})?.nextRetryAt;
-    if (['AUTHORIZATION_FAILED','NOT_CONFIGURED'].includes(providerErrorDiagnostic(error).failureReason)) {
+    if (['AUTHORIZATION_FAILED','NOT_CONFIGURED'].includes(diagnostic.failureReason)) {
       await saveCollectedCache(input.db,{key:'GRID_OBSERVATION_AUTHORIZATION_BLOCK',type:'PROVIDER_AUTHORIZATION_BLOCK',
         value:{blocked:true},updatedAt:input.now});
     }
-    await scheduleRetry(input.db, observedAt, input.now, retry?.value.attempts ?? 0, nextRetryAt);
+    if (!input.once) await scheduleRetry(input.db, observedAt, input.now, retry?.value.attempts ?? 0, nextRetryAt);
     return cached?.value ?? null;
   }
 }

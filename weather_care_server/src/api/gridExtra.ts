@@ -360,6 +360,8 @@ app.get('/records', async (c) => {
       seen.add(key);
       return true;
     }).slice(0, 120).map(({ time, values, provider }) => ({ time, values,
+      ...(group.source === 'KWATER_DAM' || group.source === 'KWATER_RIVER_LEVEL' || provider === 'K-water'
+        ? { currentMaxAgeSeconds: 10_800 } : {}),
       ...(group.source === 'HRFCO_RIVER_FLOW' ? { provider } : {}) }));
   return c.json({ source: group.source, targetId: requestedTarget, period: group.period, records });
 });

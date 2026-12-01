@@ -10,7 +10,7 @@ import { greatCircleDistanceKm } from './nearbyGridObservation';
 
 export const UV_STATIONS_KEY = 'COLLECTED_UV_OBSERVATION_STATIONS';
 export const UV_OBSERVATIONS_KEY = 'COLLECTED_UV_OBSERVATIONS';
-const MAX_AGE_MS = 30 * 60_000;
+export const UV_OBSERVATION_MAX_AGE_MS = 30 * 60_000;
 
 export async function collectCurrentUv(db: D1Database, key: string, now: Date): Promise<void> {
   if (!key.trim()) return;
@@ -41,7 +41,7 @@ export async function collectCurrentUv(db: D1Database, key: string, now: Date): 
         // 지점별 게시 시차가 있어 새 회차 응답에 아직 없는 지점은 직전 실측을 보존한다.
         const byStation = new Map((cached?.value ?? []).filter(item => {
           const age = now.getTime() - Date.parse(item.observedAt);
-          return Number.isFinite(age) && age >= 0 && age <= MAX_AGE_MS;
+          return Number.isFinite(age) && age >= 0 && age <= UV_OBSERVATION_MAX_AGE_MS;
         }).map(item => [item.stationId, item]));
         for (const item of incoming) {
           const old = byStation.get(item.stationId);
@@ -79,7 +79,7 @@ export async function currentUvFields(db: D1Database | undefined, location: Nati
       now.getTime() - Date.parse(catalog.updatedAt) > 7 * 86_400_000) return unavailable;
   const observations = new Map(observed.value.filter(item => {
     const age = now.getTime() - Date.parse(item.observedAt);
-    return Number.isFinite(age) && age >= 0 && age <= MAX_AGE_MS &&
+    return Number.isFinite(age) && age >= 0 && age <= UV_OBSERVATION_MAX_AGE_MS &&
       item.uvIndex !== undefined && Number.isFinite(item.uvIndex) && item.uvIndex >= 0 && item.uvIndex <= 30;
   }).map(item => [item.stationId, item]));
   const nearest = catalog.value.filter(station => observations.has(station.stationId))

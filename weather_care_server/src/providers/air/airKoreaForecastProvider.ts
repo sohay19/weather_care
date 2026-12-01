@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { DailyAirQualityForecast } from '../weather/weatherProvider';
 import { administrativeAreaForLocation } from '../../regions/nationwideLocation';
 import { collectedCacheKey, getCollectedCache } from '../../database/collectedWeatherRepository';
-import { latestAirKoreaForecastIssue } from '../../collection/sourcePublicationSchedule';
+import { compactIssueToIso, HOUR_MS, latestAirKoreaForecastIssue } from '../../collection/sourcePublicationSchedule';
 
 const AIRKOREA_FORECAST_URL =
   'https://apis.data.go.kr/B552584/ArpltnInforInqireSvc/getMinuDustFrcstDspth';
@@ -103,8 +103,11 @@ export class AirKoreaForecastProvider {
     const area = airKoreaForecastArea(regionName, nx, ny);
     if (!area) return [];
     const searchDate = koreanDate(this.now());
+    const shortSearchDate = this.requiredShortIssue
+      ? compactIssueToIso(this.requiredShortIssue).slice(0, 10)
+      : searchDate;
     const [shortResult, weeklyResult] = await Promise.allSettled([
-      this.fetchShort(searchDate, area),
+      this.fetchShort(shortSearchDate, area),
       this.fetchWeekly(searchDate, area),
     ]);
     const byDate = new Map<string, DailyAirQualityForecastAtDate>();
@@ -194,7 +197,7 @@ export class AirKoreaForecastProvider {
       const issue = sortableIssueTime(item.dataTime);
       const compactIssue = issue.replace(/[-T]/g, '') + '00';
       if (this.requiredShortIssue &&
-          (!/^\d{12}$/.test(compactIssue) || compactIssue < this.requiredShortIssue)) continue;
+          (!/^\d{12}$/.test(compactIssue) || compactIssue !== this.requiredShortIssue)) continue;
       const previousIssue = issueByDateCode.get(issueKey);
       if (previousIssue !== undefined && previousIssue >= issue) continue;
       const current = byDate.get(date) ?? { date };
@@ -353,6 +356,12 @@ export function nationwideAirForecastIsUsable(snapshot: NationwideAirForecast, n
       snapshot.areas[area].some((day) => day.date === today && day.pm10Grade && day.pm25Grade));
 }
 
+export function collectedAirForecastIsFresh(snapshot: NationwideAirForecast, now: Date): boolean {
+  const issue = snapshot.issue;
+  const age = issue && /^\d{12}$/.test(issue) ? now.getTime() - Date.parse(compactIssueToIso(issue)) : NaN;
+  return age >= 0 && age <= 24 * HOUR_MS;
+}
+
 export async function readCollectedAirForecast(
   db: D1Database | undefined,
   nx: number,
@@ -364,7 +373,7 @@ export async function readCollectedAirForecast(
 ): Promise<DailyAirQualityForecastAtDate[]> {
   const record = await getCollectedCache<NationwideAirForecast>(db, collectedCacheKey.nationwideAirForecast);
   const area = airKoreaForecastAreaForAdminCode(adminCode) ?? airKoreaForecastArea(regionName, nx, ny);
-  return record?.status === 'AVAILABLE' && record.value.issue === latestAirKoreaForecastIssue(now) && area
+  return record?.status === 'AVAILABLE' && collectedAirForecastIsFresh(record.value, now) && area
     ? record.value.areas[area] ?? fallback : fallback;
 }
 

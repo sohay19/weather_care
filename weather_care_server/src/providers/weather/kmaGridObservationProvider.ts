@@ -342,8 +342,8 @@ export function parseKmaGridObservation(payload: string): ParsedGrid {
   return { width, height, values };
 }
 
-export function latestGridObservationTime(now: Date): Date {
-  const koreanClock = new Date(now.getTime() + KST_OFFSET_MS - 10 * 60 * 1000);
+export function latestGridObservationTime(now: Date, lagMinutes = 10): Date {
+  const koreanClock = new Date(now.getTime() + KST_OFFSET_MS - lagMinutes * 60 * 1000);
   koreanClock.setUTCMinutes(
     Math.floor(koreanClock.getUTCMinutes() / 10) * 10,
     0,

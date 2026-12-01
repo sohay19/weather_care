@@ -7,6 +7,7 @@ import type { NationwideAirQualitySnapshot } from '../providers/environmental/en
 import { providerErrorDiagnostic } from '../observability/providerErrorDiagnostics';
 import type { ServerEnv } from '../types';
 import { saveAirQualityHistory } from './airQualityHistory';
+import { claimPublicationAttempt, HOUR_MS } from '../collection/sourcePublicationSchedule';
 
 interface AirRetry { failures: number; nextRetryAt: string; blocked?: boolean }
 const retryKey = (source:string) => `AIR_RETRY_${source}`;
@@ -30,6 +31,7 @@ async function collectAir(env:ServerEnv, now:Date):Promise<NationwideAirQualityS
   const cached = await getCollectedCache<NationwideAirQualitySnapshot>(weatherDatabase(env),collectedCacheKey.nationwideAir);
   const control = await getCollectedCache<AirRetry>(weatherDatabase(env),retryKey(GLOBAL));
   if (control?.value.blocked || Date.parse(control?.value.nextRetryAt ?? '') > now.getTime()) return cached?.value ?? null;
+  const hour = new Date(Math.floor(now.getTime() / HOUR_MS) * HOUR_MS);
   // 기존 배포 캐시도 최초 1시간은 재사용한다. 부분 갱신에서는 각 도의 수집 시각을 판정한다.
   const states = await weatherDatabase(env).prepare("SELECT cache_key FROM weather_cache WHERE cache_type='AIR_PROVINCE'").all();
   if (!states.results.length && cached && now.getTime()-Date.parse(cached.updatedAt) < 3_600_000) return cached.value;
@@ -59,12 +61,11 @@ async function collectAir(env:ServerEnv, now:Date):Promise<NationwideAirQualityS
   await Promise.all(Array.from({length:3},async () => {
     while (!stopped && cursor < AIRKOREA_PROVINCES.length) {
       const province = AIRKOREA_PROVINCES[cursor++];
-      const [record,state] = await Promise.all([
-        getCollectedCache<AirQualitySnapshot[]>(weatherDatabase(env),provinceKey(province)),
-        getCollectedCache<AirRetry>(weatherDatabase(env),retryKey(province)),
-      ]);
-      if (stopped || state?.value.blocked || Date.parse(state?.value.nextRetryAt ?? '') > now.getTime() ||
-          record && now.getTime()-Date.parse(record.updatedAt) < 3_600_000) { skipped++; continue; }
+      const state = await getCollectedCache<AirRetry>(weatherDatabase(env),retryKey(province));
+      if (stopped || state?.value.blocked ||
+          !await claimPublicationAttempt(weatherDatabase(env), 'AIR_MEASUREMENT_ATTEMPT_' + province, hour, now)) {
+        skipped++; continue;
+      }
       try {
         const observations = await provider.getProvinceMeasurements(province);
         await saveCollectedCache(weatherDatabase(env),{key:provinceKey(province),type:'AIR_PROVINCE',value:observations,updatedAt:now});
@@ -81,13 +82,10 @@ async function collectAir(env:ServerEnv, now:Date):Promise<NationwideAirQualityS
     }
   }));
   const byStation = new Map<string,AirQualitySnapshot>();
-  for (const item of cached?.value.observations ?? []) if (usable(item,now)) byStation.set(item.stationName!,item);
+  for (const item of cached?.value.observations ?? []) if (usable(item,now)) byStation.set(stationTime(item),item);
   for (const province of AIRKOREA_PROVINCES) {
     const record = await getCollectedCache<AirQualitySnapshot[]>(weatherDatabase(env),provinceKey(province));
-    for (const item of record?.value ?? []) if (usable(item,now)) {
-      const old = byStation.get(item.stationName!);
-      if (!old || Date.parse(item.observedAt) >= Date.parse(old.observedAt)) byStation.set(item.stationName!,item);
-    }
+    for (const item of record?.value ?? []) if (usable(item,now)) byStation.set(stationTime(item),item);
   }
   const snapshot = {catalog,observations:[...byStation.values()],collectedAt:succeeded ? now.toISOString() : cached?.value.collectedAt ?? now.toISOString()};
   if (succeeded && !stopped) await clearRetry(weatherDatabase(env),GLOBAL);
@@ -102,6 +100,7 @@ function usable(item:AirQualitySnapshot,now:Date):boolean {
   const age = now.getTime()-Date.parse(item.observedAt);
   return isRecentAirObservation(item.observedAt,now) && age >= 0 && age <= 3*3_600_000;
 }
+const stationTime = (item: AirQualitySnapshot) => `${item.stationName!}:${item.observedAt}`;
 async function clearRetry(db:D1Database,source:string) {
   await db.prepare('DELETE FROM weather_cache WHERE cache_key=?').bind(retryKey(source)).run();
 }

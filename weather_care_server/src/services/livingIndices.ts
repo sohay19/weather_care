@@ -2,6 +2,7 @@ import { getCollectedCache, saveCollectedCache } from '../database/collectedWeat
 import { administrativeAreaForLocation, type NationwideLocation } from '../regions/nationwideLocation';
 import type { TodayLivingIndices } from '../types';
 import { latestUvPublicationTimes } from '../providers/uv/kmaUvProvider';
+import { claimPublicationAttempt, HOUR_MS, scheduledPublicationAttempt } from '../collection/sourcePublicationSchedule';
 
 const STAGNATION_KEY = 'COLLECTED_NATIONWIDE_AIR_STAGNATION';
 const POLLEN_KEY = 'COLLECTED_NATIONWIDE_POLLEN';
@@ -20,14 +21,18 @@ const STAGNATION_LEVELS: Record<string, string> = {
 
 interface IndexRow { areaNo: string; date: string; [key: string]: unknown }
 interface IndexCache { issue: string; rows: Record<string, IndexRow> }
-interface PollenCache { issue: string; species: Record<string, Record<string, IndexRow>> }
+interface PollenCache {
+  issue: string;
+  species: Record<string, Record<string, IndexRow>>;
+  speciesIssues?: Record<string, string>;
+}
 
 function kstDate(now: Date): Date { return new Date(now.getTime() + KST_MS); }
 function compact(date: Date, hour: number): string {
   return `${date.getUTCFullYear()}${String(date.getUTCMonth() + 1).padStart(2, '0')}${String(date.getUTCDate()).padStart(2, '0')}${String(hour).padStart(2, '0')}`;
 }
 function pollenIssue(now: Date): string {
-  const effective = kstDate(new Date(now.getTime() - 30 * 60_000));
+  const effective = kstDate(new Date(now.getTime() - HOUR_MS));
   if (effective.getUTCHours() >= 18) return compact(effective, 18);
   if (effective.getUTCHours() >= 6) return compact(effective, 6);
   return compact(new Date(effective.getTime() - 86_400_000), 18);
@@ -75,9 +80,11 @@ async function nationwideRows(url: string, serviceKey: string, issue: string, fe
 export async function collectNationwideLivingIndices(db: D1Database, serviceKey: string, now: Date,
   fetcher: typeof fetch = fetch): Promise<void> {
   if (!serviceKey.trim()) return;
-  const stagnationIssue = latestUvPublicationTimes(now, 1)[0];
+  const stagnationIssue = latestUvPublicationTimes(now, 1, HOUR_MS)[0];
+  const stagnationAttempt = scheduledPublicationAttempt(stagnationIssue, now, 3);
   const stagnation = await getCollectedCache<IndexCache>(db, STAGNATION_KEY);
-  if (stagnation?.status !== 'AVAILABLE' || stagnation.value.issue !== stagnationIssue) {
+  if ((stagnation?.status !== 'AVAILABLE' || stagnation.value.issue !== stagnationIssue) &&
+      stagnationAttempt && await claimPublicationAttempt(db, STAGNATION_KEY + '_ATTEMPT_' + stagnationIssue, stagnationAttempt, now)) {
     try {
       const rows = await nationwideRows(LIVING_URL, serviceKey, stagnationIssue, fetcher);
       await saveCollectedCache(db, { key: STAGNATION_KEY, type: STAGNATION_KEY,
@@ -87,19 +94,26 @@ export async function collectNationwideLivingIndices(db: D1Database, serviceKey:
   const species = activeSpecies(now);
   if (species.length === 0) return;
   const issue = pollenIssue(now);
+  const attempt = scheduledPublicationAttempt(issue, now, 12);
+  if (!attempt) return;
   const pollen = await getCollectedCache<PollenCache>(db, POLLEN_KEY);
-  if (pollen?.status === 'AVAILABLE' && pollen.value.issue === issue &&
-      species.every((key) => !!pollen.value.species[key])) return;
+  const previous = pollen?.status === 'AVAILABLE' ? pollen.value : undefined;
+  const speciesIssues = previous?.speciesIssues ?? Object.fromEntries(Object.keys(previous?.species ?? {})
+    .map((key) => [key, previous!.issue]));
+  if (species.every((key) => speciesIssues[key] === issue) ||
+      !await claimPublicationAttempt(db, POLLEN_KEY + '_ATTEMPT_' + issue, attempt, now)) return;
   const collected: PollenCache = { issue,
-    species: pollen?.status === 'AVAILABLE' && pollen.value.issue === issue
-      ? { ...pollen.value.species } : {} };
+    species: { ...previous?.species }, speciesIssues: { ...speciesIssues } };
+  let changed = false;
   for (const key of species) {
-    if (collected.species[key]) continue;
+    if (speciesIssues[key] === issue) continue;
     try {
       collected.species[key] = await nationwideRows(`${POLLEN_URL}/${SPECIES[key][1]}`, serviceKey, issue, fetcher, 'serviceKey');
+      collected.speciesIssues![key] = issue;
+      changed = true;
     } catch (error) { console.warn(`${SPECIES[key][0]} 꽃가루지수 수집 실패`, error); }
   }
-  if (Object.keys(collected.species).length) await saveCollectedCache(db, {
+  if (changed) await saveCollectedCache(db, {
     key: POLLEN_KEY, type: POLLEN_KEY, value: collected, updatedAt: now,
   });
 }
@@ -114,7 +128,7 @@ export async function readTodayLivingIndices(db: D1Database | undefined, locatio
     getCollectedCache<IndexCache>(db, STAGNATION_KEY),
     species.length ? getCollectedCache<PollenCache>(db, POLLEN_KEY) : Promise.resolve(null),
   ]);
-  if (stagnation?.status === 'AVAILABLE' && now.getTime() - Date.parse(stagnation.updatedAt) <= 8 * 3_600_000) {
+  if (stagnation?.status === 'AVAILABLE' && now.getTime() - Date.parse(issueIso(stagnation.value.issue)) <= 6 * HOUR_MS) {
     const row = stagnation.value.rows[areaNo];
     const issuedAt = issueIso(stagnation.value.issue);
     const elapsedHours = (now.getTime() - Date.parse(issuedAt)) / 3_600_000;
@@ -123,20 +137,23 @@ export async function readTodayLivingIndices(db: D1Database | undefined, locatio
     if (level) result.airStagnation = { level, issuedAt,
       forecastAt: new Date(Date.parse(issuedAt) + slot * 3_600_000).toISOString() };
   }
-  if (species.length && pollen?.status === 'AVAILABLE' &&
-      now.getTime() - Date.parse(pollen.updatedAt) <= 24 * 3_600_000) {
-    const issueDate = pollen.value.issue.slice(0, 8);
+  if (species.length && pollen?.status === 'AVAILABLE') {
     const today = compact(kstDate(now), 0).slice(0, 8);
-    const dayOffset = Math.round((Date.parse(`${today.slice(0, 4)}-${today.slice(4, 6)}-${today.slice(6)}T00:00:00Z`) -
-      Date.parse(`${issueDate.slice(0, 4)}-${issueDate.slice(4, 6)}-${issueDate.slice(6)}T00:00:00Z`)) / 86_400_000);
-    const field = ['today', 'tomorrow', 'dayaftertomorrow', 'todaysaftertomorrow'][dayOffset];
-    if (field) for (const key of species) {
+    for (const key of species) {
+      const issue = pollen.value.speciesIssues?.[key] ?? pollen.value.issue;
+      const issuedAt = issueIso(issue);
+      const age = now.getTime() - Date.parse(issuedAt);
+      if (!Number.isFinite(age) || age < 0 || age > 24 * HOUR_MS) continue;
+      const dayOffset = Math.round((Date.parse(issueIso(today + '00')) -
+        Date.parse(issueIso(issue.slice(0, 8) + '00'))) / 86_400_000);
+      const field = ['today', 'tomorrow', 'dayaftertomorrow', 'todaysaftertomorrow'][dayOffset];
+      if (!field) continue;
       const raw = pollen.value.species[key]?.[areaNo]?.[field];
       const code = raw === null || raw === undefined || String(raw).trim() === ''
         ? NaN : Number(raw);
       if (Number.isInteger(code) && code >= 0 && code <= 3) {
         result.pollen.push({ species: SPECIES[key][0], level: POLLEN_LEVELS[code],
-          issuedAt: issueIso(pollen.value.issue) });
+          issuedAt });
       }
     }
     if (result.pollen.length) result.pollenStatus = 'AVAILABLE';

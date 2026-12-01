@@ -3,6 +3,7 @@ import { hrfcoStationCoordinates } from './stationCoordinates';
 import { getGridExtraSnapshot, gridExtraSnapshotExists, reserveGridExtraRequest,
   saveGridExtraSnapshot } from '../database/gridExtraRepository';
 import { providerErrorDiagnostic } from '../observability/providerErrorDiagnostics';
+import { claimPublicationAttempt, HOUR_MS } from './sourcePublicationSchedule';
 
 export interface GridExtraConfig {
   tideStations: string[];
@@ -43,6 +44,16 @@ function damObservedAt(value: unknown, date: string): string | null {
   const parts = /^(\d{2}-\d{2})\s+(\d{1,2})시$/.exec(text);
   if (!parts || parts[1] !== date.slice(5) || Number(parts[2]) > 23) return null;
   return `${date}T${parts[2].padStart(2, '0')}:00:00+09:00`;
+}
+
+function observedHour(value: unknown): number {
+  let time = String(value ?? '').replace(' ', 'T');
+  if (/^\d{10}(?:\d{2})?$/.test(time)) {
+    time = `${time.slice(0,4)}-${time.slice(4,6)}-${time.slice(6,8)}T${time.slice(8,10)}:${time.slice(10,12) || '00'}`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(time)) time += ':00';
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(time)) time += '+09:00';
+  return Math.floor(Date.parse(time) / HOUR_MS);
 }
 
 function asRecord(value: unknown): RecordValue {
@@ -152,9 +163,11 @@ async function fetchAllPages(input: {
 
 async function collectOne(input: {
   db: D1Database; source: Source; targetId: string; slot: string;
-  now: Date; load: () => Promise<unknown>;
+  now: Date; load: () => Promise<unknown>; once?: boolean;
 }): Promise<boolean> {
   if (await gridExtraSnapshotExists(input.db, input.source, input.targetId, input.slot)) return true;
+  if (input.once && !await claimPublicationAttempt(input.db,
+    `GRID_EXTRA_ATTEMPT_${input.source}_${input.targetId}_${input.slot}`, new Date(input.slot), input.now)) return false;
   try {
     const payload = await input.load();
     await saveGridExtraSnapshot(input.db, {
@@ -194,8 +207,8 @@ export async function collectGridHourly(input: {
   const slot = hourSlot(now);
   const jobs: Array<() => Promise<unknown>> = [];
   const add = (source: Source, targetId: string, period: string,
-    load: () => Promise<unknown>) => jobs.push(() => collectOne({ db, source, targetId,
-      slot: period, now, load }));
+    load: () => Promise<unknown>, once = false) => jobs.push(() => collectOne({ db, source, targetId,
+      slot: period, now, load, once }));
 
   if (input.khoaKey) {
     const khoa = (source: Source, path: string, params: Record<string, string>) =>
@@ -241,6 +254,11 @@ export async function collectGridHourly(input: {
     const kwater = (source: Source, path: string, params: Record<string, string>) =>
       fetchAllPages({ db, source, path, params, key: input.kwaterKey!, now, fetcher });
     const isoDate = koreanDate(now);
+    const observationSlot = hourSlot(new Date(now.getTime() - 2 * HOUR_MS));
+    const observationClock = new Date(Date.parse(observationSlot) + 9 * HOUR_MS).toISOString();
+    const observationDate = observationClock.slice(0, 10);
+    const observationHour = observationClock.slice(11, 13);
+    const observationHourIndex = Date.parse(observationSlot) / HOUR_MS;
     for (const damCode of new Set(config.riverStations.map((station) => station.damCode))) {
       add('KWATER_RIVER_STATIONS', damCode, isoDate, async () =>
         (await kwater('KWATER_RIVER_STATIONS', '/B500001/dam/excllncobsrvt/wal/wallist',
@@ -250,14 +268,15 @@ export async function collectGridHourly(input: {
           })).filter((row) => /^\d{7,10}$/.test(row.stationCode)));
     }
     for (const station of config.riverStations) add('KWATER_RIVER_LEVEL',
-      `${station.damCode}:${station.stationCode}`, slot, async () =>
+      `${station.damCode}:${station.stationCode}`, observationSlot, async () =>
         (await kwater('KWATER_RIVER_LEVEL',
           '/B500001/dam/excllncobsrvt/hourwal/hourwallist',
           { damcode: station.damCode, wal: station.stationCode,
-            sdate: isoDate, edate: isoDate, stime: '00', etime: '23' }))
+            sdate: observationDate, edate: observationDate, stime: observationHour, etime: observationHour }))
           .map((row) => ({ observedAt: row.obsrdt ?? row.obsrdthour ?? row.obsrdtmnt ?? null,
             levelM: numberOrNull(row.hourwal), flowM3PerSec: numberOrNull(row.flux),
-            fieldMappingVersion: 2 })));
+            fieldMappingVersion: 2 }))
+          .filter((row) => observedHour(row.observedAt) === observationHourIndex), true);
     const damCodes = new Set(config.dams);
     try {
       const cached = await getGridExtraSnapshot<Array<string | { damcode: string; damnm: string }>>(
@@ -283,13 +302,13 @@ export async function collectGridHourly(input: {
           ? error.message : undefined,
         ...providerErrorDiagnostic(error) }));
     }
-    for (const code of damCodes) add('KWATER_DAM', code, slot, async () =>
+    for (const code of damCodes) add('KWATER_DAM', code, observationSlot, async () =>
       (await kwater('KWATER_DAM', '/B500001/dam/sluicePresentCondition/hourlist',
-        { damcode: code, stdt: isoDate, eddt: isoDate }))
-        .map((row) => ({ observedAt: damObservedAt(row.obsrdt, isoDate),
+        { damcode: code, stdt: observationDate, eddt: observationDate }))
+        .map((row) => ({ observedAt: damObservedAt(row.obsrdt, observationDate),
           levelM: numberOrNull(row.lowlevel), inflowM3PerSec: numberOrNull(row.inflowqy),
           dischargeM3PerSec: numberOrNull(row.totdcwtrqy) }))
-        .filter((row) => row.observedAt !== null));
+        .filter((row) => observedHour(row.observedAt) === observationHourIndex), true);
   }
   if (input.nifsKey && new Date(now.getTime() + 9 * 3_600_000).getUTCHours() % 6 === 0) {
     add('NIFS_JELLYFISH', 'ALL', slot, async () => {

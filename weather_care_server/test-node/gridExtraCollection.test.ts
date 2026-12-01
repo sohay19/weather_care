@@ -74,9 +74,9 @@ describe('격자 부가자료 수집', () => {
     });
     const input = { db: asD1Database(sqlite), config: { ...emptyConfig,
       riverStations: [{ damCode: '1001210', stationCode: '9000266' }] },
-      now: new Date('2026-10-21T02:00:00Z'), kwaterKey: 'test-key', fetcher: fetcher as typeof fetch };
+      now: new Date('2026-10-20T17:06:00Z'), kwaterKey: 'test-key', fetcher: fetcher as typeof fetch };
     await collectGridHourly(input);
-    await collectGridHourly({ ...input, now: new Date('2026-10-21T03:00:00Z') });
+    await collectGridHourly({ ...input, now: new Date('2026-10-20T18:06:00Z') });
     expect(fetcher.mock.calls.filter(([url]) => url.pathname.endsWith('/wal/wallist'))).toHaveLength(1);
     const read = (source: string) => JSON.parse((sqlite.sqlite.prepare(
       'SELECT payload FROM grid_extra_snapshots WHERE source=? ORDER BY slot DESC LIMIT 1')
@@ -87,6 +87,8 @@ describe('격자 부가자료 수집', () => {
     expect(read('KWATER_RIVER_LEVEL')[0].observedAt).toBe('2026-10-21 01:00');
     expect(read('KWATER_RIVER_LEVEL')[0]).toMatchObject({ levelM: 0, flowM3PerSec: 1, fieldMappingVersion: 2 });
     expect(read('KWATER_RIVER_LEVEL')[0]).not.toHaveProperty('rainfallMm');
+    expect(fetcher.mock.calls.filter(([url]) => url.pathname.endsWith('/hourwallist'))
+      .map(([url]) => [url.searchParams.get('stime'), url.searchParams.get('etime')])).toEqual([['00','00'], ['01','01']]);
   });
   it('하천 기간 자료는 오늘 0시부터 완료된 정각까지만 관측소별로 저장한다', async () => {
     const fetcher = vi.fn(async () => Response.json({ content: [
@@ -162,7 +164,7 @@ describe('격자 부가자료 수집', () => {
       const codes = url.pathname.endsWith('/damCodelist');
       const rows = codes ? [{ damcode: '2022510', damnm: '예시댐' },
         { damcode: '2022511', damnm: '예시보' }] :
-        [{ obsrdt: '2026-10-14 10:00', lowlevel: '20.5', inflowqy: '4.2' }];
+        [{ obsrdt: '2026-10-14 08:00', lowlevel: '20.5', inflowqy: '4.2' }];
       return new Response(JSON.stringify({ response: { header: { resultCode: '00' },
         body: { totalCount: rows.length, items: { item: rows } } } }), { status: 200 });
     });

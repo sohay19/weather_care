@@ -1,0 +1,11 @@
+[Unit]
+Description=날씨챙겨 수집 장애 매분 확인
+
+[Timer]
+OnCalendar=*-*-* *:*:15
+AccuracySec=5s
+Persistent=true
+Unit=weather-care-collection-alerts.service
+
+[Install]
+WantedBy=timers.target

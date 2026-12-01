@@ -26,7 +26,7 @@ import { administrativeAreaForLocation, type NationwideLocation } from '../../re
 import { resolveSavedLocation } from '../../regions/resolvedLocation';
 
 const UV_FRESH_MS = 3 * 60 * 60 * 1000;
-const UV_MAX_STALE_MS = 8 * 60 * 60 * 1000;
+const UV_MAX_STALE_MS = 6 * 60 * 60 * 1000;
 const AIR_FRESH_MS = 60 * 60 * 1000;
 const AIR_MAX_STALE_MS = 3 * 60 * 60 * 1000;
 const AIR_STATIONS_FRESH_MS = 24 * 60 * 60 * 1000;
@@ -60,13 +60,23 @@ export interface NationwideAirQualitySnapshot {
   collectedAt: string;
 }
 
+function latestScheduledAirObservation(now: Date): number {
+  return Math.floor(now.getTime() / AIR_FRESH_MS) * AIR_FRESH_MS - 2 * AIR_FRESH_MS;
+}
+
 export function nearestNationwideAirQuality(
   snapshot: NationwideAirQualitySnapshot,
   latitude: number,
   longitude: number,
   now = new Date(),
 ): AirQualitySnapshot | undefined {
-  const observations = new Map(snapshot.observations.map((item) => [item.stationName, item]));
+  const latestAllowed = latestScheduledAirObservation(now);
+  const observations = new Map<string | undefined, AirQualitySnapshot>();
+  for (const item of snapshot.observations) {
+    if (Date.parse(item.observedAt) > latestAllowed) continue;
+    const previous = observations.get(item.stationName);
+    if (!previous || Date.parse(item.observedAt) > Date.parse(previous.observedAt)) observations.set(item.stationName,item);
+  }
   const nearby = nearestAirStations(snapshot.catalog, latitude, longitude)
     .map((station) => observations.get(station.stationName))
     .filter((item): item is AirQualitySnapshot =>
@@ -109,13 +119,13 @@ export function currentEnvironmentalData(
     if (!value || !observedAt || !Number.isFinite(Date.parse(observedAt)) ||
         !source.cachedAt || ageMs(source.cachedAt, now) > maxAge ||
         (type === 'uv' ? ageMs(observedAt, now) > UV_MAX_STALE_MS
-          : !isRecentAirObservation(observedAt, now)) ||
+          : !isRecentAirObservation(observedAt, now) || ageMs(observedAt, now) > AIR_MAX_STALE_MS) ||
         source.state === 'UNAVAILABLE') {
       if (type === 'uv') result.uv = undefined;
       else result.airQuality = undefined;
       result.sources[type] = unavailableSource(source.provider, source.reason);
     } else if (ageMs(source.cachedAt, now) > (type === 'uv' ? UV_FRESH_MS : AIR_FRESH_MS) ||
-               (type === 'airQuality' && ageMs(observedAt, now) > 2 * AIR_FRESH_MS)) {
+               (type === 'airQuality' && Date.parse(observedAt) < latestScheduledAirObservation(now))) {
       result.sources[type] = { ...source, state: 'STALE', observedAt };
     }
   }

@@ -91,7 +91,7 @@ describe('전국 정밀 강수 선수집', () => {
       radarDbz: 12.34,
       state: 'RAIN',
     });
-    expect(await getNationwidePrecipitation(db, new Date('2026-10-02T07:11:00Z')))
+    expect(await getNationwidePrecipitation(db, new Date('2026-10-02T09:15:01Z')))
       .toBeNull();
   });
 
@@ -233,7 +233,7 @@ describe('전국 정밀 강수 선수집', () => {
     await save(collectedCacheKey.nationwideAir, {
       catalog: { fetchedAt: winter.toISOString(), stations: [{ stationName: '구로', latitude, longitude }] },
       collectedAt: winter.toISOString(), observations: [{ stationName: '구로',
-        observedAt: '2026-12-01T15:00:00+09:00', pm10: 30, pm25: 12, ozone: 0.03, provider: 'AIRKOREA' }],
+        observedAt: '2026-12-01T13:00:00+09:00', pm10: 30, pm25: 12, ozone: 0.03, provider: 'AIRKOREA' }],
     });
     await save(collectedCacheKey.nationwideAirForecast, {
       issue: latestAirKoreaForecastIssue(winter),

@@ -33,8 +33,8 @@ describe('Today 자외선 관측', () => {
   });
 
   it('UV 지점별 이름·좌표를 보존하고 복사량이나 결측 EUV를 지수로 쓰지 않는다', () => {
-    expect(uvObservationRequestTime(now)).toBe('202610151400');
-    expect(uvObservationRequestTime(new Date('2026-10-15T00:00:30+09:00'))).toBe('202610142350');
+    expect(uvObservationRequestTime(now)).toBe('202610151350');
+    expect(uvObservationRequestTime(new Date('2026-10-15T00:00:30+09:00'))).toBe('202610142340');
     expect(parseUvObservationStations(stations).map(s => s.stationName)).toEqual(['고산센터', '서울', '안면도(감)']);
     expect(parseUvObservations(wrapped([observation(13, 2.1), observation(108, 0), observation(132, -999)]), now)
       .map(s => s.uvIndex)).toEqual([2.1, 0, undefined]);
@@ -48,7 +48,7 @@ describe('Today 자외선 관측', () => {
     expect(() => parseUvObservationStations(stations.replace('126.96500000', '26.96500000'))).toThrow();
   });
 
-  it('전국 1회씩 수집하고 중복 실행·재시작에도 관측은 10분, 지점정보는 한국 날짜마다 1회만 요청한다', async () => {
+  it('성공한 12분 수집 회차는 중복 실행하지 않고 지점정보는 한국 날짜마다 1회만 요청한다', async () => {
     const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = new URL(String(input));
       expect(url.searchParams.get('stn')).toBe('0');
@@ -70,6 +70,43 @@ describe('Today 자외선 관측', () => {
       .toMatchObject({ request_count: 1 });
   });
 
+  it('타임아웃 뒤 같은 관측분을 2분마다 재요청하고 유효값을 받으면 멈춘다', async () => {
+    const requested: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('stn_inf.php')) return new Response(stations);
+      const target = url.searchParams.get('tm')!;
+      requested.push(target);
+      if (requested.length === 1) throw new DOMException('timeout', 'TimeoutError');
+      const payloadTime = requested.length === 2 ? '202610151340' : target;
+      return new Response(wrapped([observation(108, 1, payloadTime)]));
+    });
+    for (const minute of [12, 13, 14, 16, 18, 20, 22, 24]) {
+      const time = new Date(`2026-10-15T14:${minute}:30+09:00`);
+      vi.setSystemTime(time);
+      await collectCurrentUv(db, 'key', time);
+    }
+    expect(requested).toEqual(['202610151350', '202610151350', '202610151350', '202610151400']);
+    expect(await currentUvFields(db, { nx: 58, ny: 125 }, new Date('2026-10-15T14:24:31+09:00')))
+      .toMatchObject({ uvStatus: 'AVAILABLE', uvIndex: 1, uvObservedAt: '2026-10-15T14:00:00+09:00' });
+  });
+
+  it('끝까지 실패하면 여섯 번째 요청 뒤 다음 12분 창에서 관측 목표를 바꾼다', async () => {
+    const requested: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('stn_inf.php')) return new Response(stations);
+      requested.push(url.searchParams.get('tm')!);
+      return new Response('', { status: 503 });
+    });
+    for (const minute of [36, 38, 40, 42, 44, 46, 48]) {
+      const time = new Date(`2026-10-15T14:${minute}:30+09:00`);
+      vi.setSystemTime(time);
+      await collectCurrentUv(db, 'key', time);
+    }
+    expect(requested).toEqual([...Array(6).fill('202610151410'), '202610151420']);
+  });
+
   it('가장 가까운 유효 관측소를 실제 GPS로 선택하고 0·거리·시각을 전달한다', async () => {
     await saveCollectedCache(db, { key: UV_STATIONS_KEY, type: UV_STATIONS_KEY,
       value: parseUvObservationStations(stations), updatedAt: now });
@@ -79,7 +116,7 @@ describe('Today 자외선 관측', () => {
     expect(fields).toMatchObject({ uvStatus: 'AVAILABLE', uvIndex: 0, uvStationId: '13',
       uvStationName: '고산센터', uvStationDistanceKm: 0, uvObservedAt: '2026-10-15T14:10:00+09:00' });
     expect((await currentUvFields(db, { nx: 58, ny: 125 }, now)).uvStationId).toBe('108');
-    expect(await currentUvFields(db, { nx: 58, ny: 125 }, new Date(now.getTime() + 31 * 60_000)))
+    expect(await currentUvFields(db, { nx: 58, ny: 125 }, new Date(now.getTime() + 60 * 60_000)))
       .toEqual({ uvStatus: 'UNAVAILABLE', uvProvider: 'KMA_APIHUB_UV', uvIndex: undefined });
   });
 
@@ -93,13 +130,15 @@ describe('Today 자외선 관측', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
-  it('새 회차에 아직 게시되지 않은 지점의 직전 유효 관측을 30분까지만 보존한다', async () => {
+  it('새 회차에서 빠진 지점의 직전 유효 관측을 관측 시각부터 1시간까지 보존한다', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input =>
-      new Response(String(input).includes('stn_inf.php') ? stations : wrapped([observation(13, 2)])));
+      new Response(String(input).includes('stn_inf.php') ? stations : wrapped([observation(13, 2, '202610151420')])));
     await saveCollectedCache(db, { key: UV_OBSERVATIONS_KEY, type: UV_OBSERVATIONS_KEY,
       value: [{ stationId: '108', observedAt: '2026-10-15T14:00:00+09:00', uvIndex: 0.4 }], updatedAt: now });
-    await collectCurrentUv(db, 'key', now);
-    expect((await currentUvFields(db, { nx: 58, ny: 125 }, now)).uvStationId).toBe('108');
-    expect((await currentUvFields(db, { nx: 58, ny: 125 }, new Date('2026-10-15T14:31:00+09:00'))).uvStationId).toBe('13');
+    const laterCollection = new Date('2026-10-15T14:42:30+09:00');
+    vi.setSystemTime(laterCollection);
+    await collectCurrentUv(db, 'key', laterCollection);
+    expect((await currentUvFields(db, { nx: 58, ny: 125 }, new Date('2026-10-15T15:00:00+09:00'))).uvStationId).toBe('108');
+    expect((await currentUvFields(db, { nx: 58, ny: 125 }, new Date('2026-10-15T15:00:00.001+09:00'))).uvStationId).toBe('13');
   });
 });

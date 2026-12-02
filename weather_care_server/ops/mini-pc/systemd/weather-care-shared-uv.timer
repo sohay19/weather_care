@@ -1,8 +1,9 @@
 [Unit]
-Description=날씨챙겨 공용 자외선 관측 10분 갱신
+Description=날씨챙겨 공용 자외선 관측 12분 수집 및 2분 재시도 점검
 
 [Timer]
-OnCalendar=*-*-* *:00/10:30
+OnCalendar=*-*-* *:00/2:30
+AccuracySec=1s
 Persistent=true
 Unit=weather-care-shared-uv.service
 

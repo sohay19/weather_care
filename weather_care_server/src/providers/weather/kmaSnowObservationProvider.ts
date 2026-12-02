@@ -18,8 +18,8 @@ export interface SnowSnapshot {
 }
 
 export function snowRequestTime(now: Date): string {
-  const clock = new Date(now.getTime() + 9 * 3_600_000 - 10 * 60_000);
-  clock.setUTCMinutes(Math.floor(clock.getUTCMinutes() / 10) * 10, 0, 0);
+  const clock = new Date(now.getTime() + 8 * 3_600_000);
+  clock.setUTCMinutes(0, 0, 0);
   return clock.toISOString().replace(/[-:T]/g, '').slice(0, 12);
 }
 

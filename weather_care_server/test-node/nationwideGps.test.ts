@@ -10,12 +10,14 @@ import { readCollectedEnvironmentalData } from '../src/providers/environmental/e
 import { administrativeAreaForLocation } from '../src/regions/nationwideLocation';
 import { KMA_ADMINISTRATIVE_AREAS } from '../src/regions/kmaAdministrativeAreas';
 import weatherRouter from '../src/api/weather';
+import { FORECAST_TIMELINE_BACKFILL_CRON, runScheduledJobs } from '../src/cron/jobs';
 import { saveGridObservationSnapshot } from '../src/database/gridObservationRepository';
 import { observationSnapshot } from './gridObservationFixture';
 import { collectNationwideForecast } from '../src/services/nationwideForecastCache';
 import { apiHubBudgetedFetch } from '../src/services/apiHubFetch';
 import { getApiHubUsage, reserveApiHubBudget } from '../src/database/apiUsageRepository';
 import { KmaGridObservationProvider } from '../src/providers/weather/kmaGridObservationProvider';
+import { nodeServerEnv } from '../src/node/runtime';
 
 let database: SqliteD1Database;
 const now = new Date('2026-10-04T09:15:00+09:00');
@@ -93,6 +95,58 @@ describe('전국 GPS 데이터 계약', () => {
     }
     expect(fetcher).not.toHaveBeenCalled();
     expect(database.sqlite.prepare("SELECT COUNT(*) AS n FROM weather_cache WHERE cache_type='COLLECTED_REGION'").get()).toEqual({ n: 0 });
+  });
+
+  it('Today는 이전 발표를 포함한 24시간을 내려주고 저장 전 결측을 다음 요청에서 채운다', async () => {
+    vi.useFakeTimers();
+    const first = new Date('2026-10-04T13:01:00+09:00');
+    vi.setSystemTime(first);
+    const env = nodeServerEnv(database, { KMA_APIHUB_KEY: 'synthetic' });
+    await seedHour('2026100400', '2026100323');
+    const copy = database.sqlite.prepare(`INSERT INTO nationwide_forecast_fields(issue_time,valid_time,variable,payload,updated_at)
+      SELECT ?,?,variable,payload,updated_at FROM nationwide_forecast_fields WHERE issue_time='2026100323' AND valid_time='2026100400'`);
+    for (let hour = 1; hour <= 12; hour++) copy.run('2026100323', `20261004${String(hour).padStart(2, '0')}`);
+    copy.run('2026100411', '2026100413');
+    copy.run('2026100411', '2026100423');
+    copy.run('2026100411', '2026100500');
+    database.sqlite.prepare("DELETE FROM nationwide_forecast_fields WHERE valid_time='2026100402' AND variable='TMP'").run();
+    await saveNationwideForecastField(env.DB, { issue: '2026100408', valid: '2026100409', variable: 'TMP' },
+      { width: 149, height: 253, values: Array(37_697).fill(42) }, first);
+
+    const getToday = async () => {
+      const response = await weatherRouter.request('/today?nx=1&ny=1', {}, env);
+      expect(response.status).toBe(200);
+      return response.json() as Promise<import('../src/types').TodayWeatherResponse>;
+    };
+    const upstream = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('NO_EXTERNAL_REQUEST'));
+    const initial = await getToday();
+    const timeline = initial.timelineHourly!;
+    expect(timeline.slice(0, 24).map(slot => slot.observedAt.slice(11, 13)))
+      .toEqual(Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, '0')));
+    expect(timeline[0]).toMatchObject({ temperature: -20, issuedAt: '2026-10-03T23:00:00+09:00' });
+    expect(timeline[2].temperature).toBeUndefined();
+    expect(timeline[2].qualityFlags).toContain('FORECAST_SOURCE_CELL_MISSING');
+    expect(timeline[9]).toMatchObject({ temperature: -20, issuedAt: '2026-10-03T23:00:00+09:00' });
+    expect(timeline[24]).toMatchObject({ observedAt: '2026-10-05T00:00:00+09:00',
+      precipitationPeriod: { start: '2026-10-04T14:00:00.000Z' } });
+    expect(initial.hourly[0].observedAt).toBe('2026-10-04T13:00:00+09:00');
+
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const source = vi.spyOn(KmaNationwideForecastProvider.prototype, 'getField')
+      .mockRejectedValueOnce(new Error('KMA national forecast request failed with status 503'))
+      .mockResolvedValue({ width: 149, height: 253, values: Array(37_697).fill(18) });
+    await runScheduledJobs(env, FORECAST_TIMELINE_BACKFILL_CRON, first.getTime());
+    await runScheduledJobs(env, FORECAST_TIMELINE_BACKFILL_CRON, first.getTime());
+    expect(source).toHaveBeenCalledExactlyOnceWith({ issue: '2026100323', valid: '2026100402', variable: 'TMP' });
+    expect((await getToday()).timelineHourly![2].temperature).toBeUndefined();
+
+    const retry = new Date('2026-10-04T13:31:00+09:00');
+    vi.setSystemTime(retry);
+    await runScheduledJobs(env, FORECAST_TIMELINE_BACKFILL_CRON, retry.getTime());
+    await runScheduledJobs(env, FORECAST_TIMELINE_BACKFILL_CRON, new Date('2026-10-04T14:01:00+09:00').getTime());
+    expect(source).toHaveBeenCalledTimes(2);
+    expect((await getToday()).timelineHourly![2]).toMatchObject({ temperature: 18, issuedAt: '2026-10-03T23:00:00+09:00' });
+    expect(upstream).not.toHaveBeenCalled();
   });
 
   it('GPS 지역명으로 자외선을 연결하며 알림도 같은 좌표의 확인된 지역명을 재사용한다', async () => {

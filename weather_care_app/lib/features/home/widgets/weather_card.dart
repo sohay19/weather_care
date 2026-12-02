@@ -523,7 +523,7 @@ String _uvDetail(CurrentWeather current) {
         : '기상청 자외선지수는 ${formatWeatherNumber(current.uvIndex!, keepDecimal: true)}, ${uvDescription(current.uvIndex)} 단계예요.';
   }
   if (current.uvIndex == null) {
-    return '최근 30분 이내의 유효한 자외선 관측값을 받지 못했어요. 예보값으로 대신 표시하지 않아요.';
+    return '최근 1시간 이내의 유효한 자외선 관측값을 받지 못했어요. 예보값으로 대신 표시하지 않아요.';
   }
   return '기상청 자외선 관측지수는 ${formatWeatherNumber(current.uvIndex!, keepDecimal: true)}, ${uvDescription(current.uvIndex)} 단계예요.';
 }

@@ -12,9 +12,10 @@ export interface UvObservation {
   uvIndex?: number;
 }
 export const UV_OBSERVATION_MAX_BYTES = 32_000;
+const UV_OBSERVATION_LAG_MS = 20 * 60_000;
 
 export function uvObservationRequestTime(now: Date): string {
-  const completeSlot = Math.floor((now.getTime() - 600_000) / 600_000) * 600_000;
+  const completeSlot = Math.floor((now.getTime() - UV_OBSERVATION_LAG_MS) / 600_000) * 600_000;
   return new Date(completeSlot + 9 * 3_600_000).toISOString().replace(/[-:T]/g, '').slice(0, 12);
 }
 
@@ -90,8 +91,8 @@ export class KmaUvObservationProvider {
   async getStations(): Promise<UvObservationStation[]> {
     return parseUvObservationStations(await this.read('stn_inf.php', { inf: 'UV' }));
   }
-  async getObservations(now: Date): Promise<UvObservation[]> {
-    // tm 생략 시 정시 자료가 반환되므로 완료된 직전 10분 슬롯을 명시한다.
-    return parseUvObservations(await this.read('kma_sfctm_uv.php', { tm: uvObservationRequestTime(now) }), now);
+  async getObservations(now: Date, collectionStart = now): Promise<UvObservation[]> {
+    // 수집 시작 20분 전을 10분 단위로 내림한 관측 시각을 고정한다.
+    return parseUvObservations(await this.read('kma_sfctm_uv.php', { tm: uvObservationRequestTime(collectionStart) }), now);
   }
 }

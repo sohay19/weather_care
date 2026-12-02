@@ -8,43 +8,54 @@ import { apiHubBudgetedFetch } from './apiHubFetch';
 import { providerErrorDiagnostic } from '../observability/providerErrorDiagnostics';
 import type { WeatherSnapshot } from '../types';
 import { archiveSnowDepth } from './snowDepthHistory';
+import { claimPublicationAttempt, compactIssueToIso, HOURLY_OBSERVATION_RETRY_MINUTES,
+  pollingWindowVersion } from '../collection/sourcePublicationSchedule';
 
 export const CURRENT_SNOW_CACHE_KEY = 'COLLECTED_NATIONWIDE_SNOW_TOTAL';
 const ATTEMPT_KEY = 'CURRENT_SNOW_COLLECTION_ATTEMPT';
-interface Attempt { owner: string; failures: number; nextRetryAt?: string; authorizationBlocked?: boolean }
+interface Attempt { authorizationBlocked?: boolean; budgetTarget?: string; budgetRetryAt?: number }
 
 export async function collectCurrentSnow(db: D1Database, key: string, now: Date): Promise<void> {
+  if (!key.trim()) return;
+  const requestedAt = snowRequestTime(now);
   const previous = await getCollectedCache<Attempt>(db, ATTEMPT_KEY);
-  if (previous?.value.authorizationBlocked || Date.parse(previous?.value.nextRetryAt ?? '') > now.getTime()) return;
-  const owner = crypto.randomUUID();
-  const acquired = await db.prepare(`INSERT INTO weather_cache(cache_key,region_id,nx,ny,cache_type,payload,status,updated_at)
-    VALUES(?,?,0,0,'CURRENT_SNOW_ATTEMPT',?,'AVAILABLE',?) ON CONFLICT(cache_key) DO UPDATE SET
-    payload=excluded.payload,updated_at=excluded.updated_at WHERE weather_cache.updated_at<=?`)
-    .bind(ATTEMPT_KEY,ATTEMPT_KEY,JSON.stringify({owner,failures:previous?.value.failures ?? 0}),now.toISOString(),
-      new Date(now.getTime()-10*60_000).toISOString()).run();
-  if (!acquired.meta.changes) return;
+  if (previous?.value.authorizationBlocked ||
+      (previous?.value.budgetTarget === requestedAt && (previous.value.budgetRetryAt ?? 0) > now.getTime())) return;
+  const observedTarget = Date.parse(compactIssueToIso(requestedAt));
+  const cached = await getCollectedCache<SnowSnapshot>(db, CURRENT_SNOW_CACHE_KEY);
+  const priorStations = cached?.status === 'AVAILABLE' && Array.isArray(cached.value.stations) ? cached.value.stations : [];
+  if (cached?.value.requestedAt === requestedAt && priorStations.some(station =>
+    Date.parse(station.observedAt) === observedTarget && snowStationIsFresh(station, now))) return;
+  const window = new Date(pollingWindowVersion(now, HOURLY_OBSERVATION_RETRY_MINUTES));
+  if (!await claimPublicationAttempt(db, `SNOW_TOTAL_ATTEMPT_${requestedAt}`, window, now)) return;
   try {
     const snapshot = await new KmaSnowObservationProvider(key,apiHubBudgetedFetch({db, provider:'SNOW_TOTAL',now,
-      clock:()=>new Date(), maxBytes:SNOW_RESPONSE_MAX_BYTES, sourceVersion:snowRequestTime(now)})).getSnapshot(now);
-    if (!snapshot.stations.some((s) => snowStationIsFresh(s,now))) throw new Error('KMA snow has no usable fresh data');
-    await saveCollectedCache(db,{key:CURRENT_SNOW_CACHE_KEY,type:'COLLECTED_NATIONWIDE_SNOW_TOTAL',value:snapshot,updatedAt:now});
+      clock:()=>new Date(), maxBytes:SNOW_RESPONSE_MAX_BYTES, sourceVersion:requestedAt})).getSnapshot(now);
+    const validStations = snapshot.stations.filter(station => snowStationIsFresh(station, now));
+    if (!validStations.length) throw new Error('KMA snow has no usable fresh data');
+    const byStation = new Map(priorStations.filter(station => snowStationIsFresh(station, now))
+      .map(station => [station.stationId, station]));
+    for (const station of validStations) {
+      const prior = byStation.get(station.stationId);
+      if (!prior || Date.parse(station.observedAt) >= Date.parse(prior.observedAt)) byStation.set(station.stationId, station);
+    }
+    await saveCollectedCache(db, { key: CURRENT_SNOW_CACHE_KEY, type: CURRENT_SNOW_CACHE_KEY,
+      value: { ...snapshot, stations: [...byStation.values()] }, updatedAt: now });
     try { await archiveSnowDepth(db, snapshot, now); }
     catch { console.error(JSON.stringify({event:'snow_depth_history_archive_failed'})); }
-    await db.prepare('UPDATE weather_cache SET payload=? WHERE cache_key=? AND json_extract(payload,\'$.owner\')=?')
-      .bind(JSON.stringify({owner,failures:0}),ATTEMPT_KEY,owner).run();
     console.log(JSON.stringify({event:'current_snow_collected',requestedAt:snapshot.requestedAt,
       stations:snapshot.stations.length,invalidCoordinateRows:snapshot.invalidCoordinateRows ?? 0,
-      validStations:snapshot.stations.filter((s)=>snowStationIsFresh(s,now)).length}));
+      validStations:validStations.length,
+      targetAvailable:validStations.some(station => Date.parse(station.observedAt) === observedTarget)}));
   } catch (error) {
     const diagnostic = providerErrorDiagnostic(error);
-    const failures = (previous?.value.failures ?? 0)+1;
-    const delay = Math.min(3_600_000,120_000 * 2 ** Math.min(failures-1,5));
-    const nextRetryAt = new Date(Math.max(now.getTime()+delay,(error as {nextRetryAt?:number})?.nextRetryAt ?? 0)).toISOString();
+    const budgetRetryAt = (error as { nextRetryAt?: number })?.nextRetryAt;
     const authorizationBlocked = ['NOT_CONFIGURED','AUTHORIZATION_FAILED'].includes(diagnostic.failureReason);
-    await db.prepare('UPDATE weather_cache SET payload=?,updated_at=? WHERE cache_key=? AND json_extract(payload,\'$.owner\')=?')
-      .bind(JSON.stringify({owner,failures,nextRetryAt,authorizationBlocked}),
-        new Date(now.getTime()-10*60_000).toISOString(),ATTEMPT_KEY,owner).run();
-    console.error(JSON.stringify({event:'current_snow_collection_failed',...diagnostic,failures,nextRetryAt,authorizationBlocked}));
+    if (authorizationBlocked || Number.isFinite(budgetRetryAt)) {
+      await saveCollectedCache(db, { key: ATTEMPT_KEY, type: 'CURRENT_SNOW_ATTEMPT',
+        value: { authorizationBlocked, budgetTarget: requestedAt, budgetRetryAt } satisfies Attempt, updatedAt: now });
+    }
+    console.error(JSON.stringify({event:'current_snow_collection_failed',requestedAt,...diagnostic,authorizationBlocked}));
   }
 }
 

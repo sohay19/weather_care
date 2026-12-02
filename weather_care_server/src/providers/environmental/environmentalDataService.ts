@@ -422,16 +422,17 @@ export function enrichForecastWithEnvironmentalData(
       snapshot,
     ]),
   );
-  const timelineHourly = forecast.timelineHourly?.map((snapshot) =>
-    enrichedHourlyByTime.get(snapshot.forecastAt ?? snapshot.observedAt) ??
-    enrichSnapshot(
+  const timelineHourly = forecast.timelineHourly?.map((snapshot) => {
+    const matching = enrichedHourlyByTime.get(snapshot.forecastAt ?? snapshot.observedAt);
+    if (matching && matching.issuedAt === snapshot.issuedAt && matching.provider === snapshot.provider) return matching;
+    return enrichSnapshot(
       snapshot,
       uvForTime(bundle.uv, snapshot.forecastAt ?? snapshot.observedAt),
       undefined,
       bundle,
       false,
-    ),
-  );
+    );
+  });
   const first = hourly[0];
   const current = first
     ? {

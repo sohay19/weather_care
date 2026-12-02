@@ -30,6 +30,7 @@ void main() {
     expect(find.descendant(of: metric, matching: find.text('자료 없음')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('weather-metric-detail-자외선')));
     await tester.pumpAndSettle();
+    expect(find.textContaining('최근 1시간 이내'), findsOneWidget);
     expect(find.textContaining('예보값으로 대신 표시하지 않아요'), findsOneWidget);
   });
 

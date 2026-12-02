@@ -10,13 +10,20 @@ import { runDataRetentionJob } from '../database/dataRetention';
 import { collectDisasterBulletin } from '../collection/disasterBulletinCollection';
 import {
   runCurrentObservationCollectionJob,
+  runGridObservationRetryJob,
+  runHourlySurfaceObservationJob,
   runWeatherCollectionJob,
 } from '../collection/weatherCollectionJob';
+import { HOURLY_OBSERVATION_RETRY_MINUTES } from '../collection/sourcePublicationSchedule';
+import { backfillTodayTimelineForecast } from '../services/nationwideForecastCache';
 
 export const RADAR_COLLECTION_CRON = '2-59/15 * * * *';
 export const ROAD_ICE_COLLECTION_CRON = '7-59/30 * * * *';
 export const CORE_COLLECTION_CRON = '*/10 * * * *';
 export const CURRENT_OBSERVATION_CRON = '6-59/3 * * * *';
+export const GRID_OBSERVATION_RETRY_CRON = '*/2 * * * *';
+export const HOURLY_SURFACE_OBSERVATION_CRON = `*/${HOURLY_OBSERVATION_RETRY_MINUTES} * * * *`;
+export const FORECAST_TIMELINE_BACKFILL_CRON = '1,31 * * * *';
 export const GRID_HOURLY_CRON = '6 * * * *';
 export const GRID_LIGHTNING_CRON = '5-59/10 * * * *';
 export const GRID_RIVER_FLOW_CRON = '19 * * * *';
@@ -81,11 +88,24 @@ export async function runScheduledJobs(
     await runCurrentObservationCollectionJob(env, now);
     return;
   }
+  if (cron === GRID_OBSERVATION_RETRY_CRON) {
+    await runGridObservationRetryJob(env, now);
+    return;
+  }
+  if (cron === HOURLY_SURFACE_OBSERVATION_CRON) {
+    await runHourlySurfaceObservationJob(env, now);
+    return;
+  }
+  if (cron === FORECAST_TIMELINE_BACKFILL_CRON) {
+    await backfillTodayTimelineForecast(weatherDatabase(env), env.KMA_APIHUB_KEY, now);
+    return;
+  }
   await Promise.all([
     collectDisasterBulletin(weatherDatabase(env)),
     runWeatherCollectionJob(env, {
       now,
       collectCore: true,
+      collectHourlyObservations: false,
       collectRadar: false,
       collectRoadIce: false,
     }),

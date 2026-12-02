@@ -1,5 +1,6 @@
-import { getCollectedCache, collectedCacheKey, saveCollectedCache, cacheRecordIsFresh } from '../database/collectedWeatherRepository';
-import { readNationwideForecast } from '../database/nationwideForecastRepository';
+import { getCollectedCache, collectedCacheKey, saveCollectedCache, cacheRecordIsFresh,
+  type CollectedCacheRecord } from '../database/collectedWeatherRepository';
+import { readNationwideForecast, readNationwideTodayTimeline } from '../database/nationwideForecastRepository';
 import { GRID_OBSERVATION_MAX_AGE_MS } from '../database/gridObservationRepository';
 import { enrichForecastWithEnvironmentalData, readCollectedEnvironmentalData, type EnvironmentalDataBundle } from '../providers/environmental/environmentalDataService';
 import { coordinatesForLocation, type NationwideLocation } from '../regions/nationwideLocation';
@@ -7,17 +8,19 @@ import { resolveSavedLocation } from '../regions/resolvedLocation';
 import { KmaUvProvider, latestUvPublicationTimes } from '../providers/uv/kmaUvProvider';
 import type { UvForecast } from '../providers/uv/uvProvider';
 import { nearestVisibilityObservations, type KmaHourlyObservationSnapshot } from '../providers/weather/kmaHourlyObservationProvider';
-import { enrichForecastWithVisibility, usableVisibilityObservation } from '../providers/weather/visibility';
+import { enrichForecastWithVisibility, latestVisibilityKoreanHour, usableVisibilityObservation, VISIBILITY_MAX_AGE_MS } from '../providers/weather/visibility';
 import type { CollectedRegionBundle, CollectedWeeklyBundle } from '../collection/collectionTypes';
 import { dailyObservationsAtLocations, type NationwideDailySnapshot } from '../providers/weather/kmaDailyObservationProvider';
 import { readCachedMidTermForecast } from './midTermForecastCache';
 import { readCollectedAirForecast } from '../providers/air/airKoreaForecastProvider';
 import { readPointForecast } from './pointForecastCache';
 import { claimPublicationAttempt, HOUR_MS, scheduledPublicationAttempt } from '../collection/sourcePublicationSchedule';
+import type { WeatherSnapshot } from '../types';
 
 export const NATIONAL_UV_KEY = 'COLLECTED_NATIONWIDE_UV';
 export const NATIONAL_UV_DAY_START_KEY = 'COLLECTED_NATIONWIDE_UV_DAY_START';
 export const NATIONAL_VISIBILITY_KEY = 'COLLECTED_NATIONWIDE_VISIBILITY';
+const NATIONAL_VISIBILITY_HOUR = 'COLLECTED_NATIONWIDE_VISIBILITY_HOUR';
 export const NATIONAL_DAILY_KEY = 'COLLECTED_NATIONWIDE_DAILY';
 export interface NationwideUvSnapshot { forecasts: Record<string, UvForecast>; issue: string }
 
@@ -47,22 +50,61 @@ export async function collectNationwideUv(db: D1Database, key: string, now: Date
     console.warn('자외선 첫 발표 자료 수집 실패', error instanceof Error ? error.name : 'UNKNOWN');
   }
 }
+export async function saveNationwideVisibility(db: D1Database, snapshot: KmaHourlyObservationSnapshot, now: Date) {
+  const observedAt = new Date(snapshot.observedAt);
+  const oldest = new Date(now.getTime() - VISIBILITY_MAX_AGE_MS);
+  if (!Number.isFinite(observedAt.getTime()) || observedAt < oldest || observedAt > now) return;
+  const payload = JSON.stringify(snapshot);
+  const cachedObservation = "json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END,'$.observedAt')";
+  const cachedHour = `strftime('%Y-%m-%dT%H:%M:%fZ', ${cachedObservation})`;
+  const historyPrefix = `${NATIONAL_VISIBILITY_HOUR}_`;
+  const upsert = (key: string, type: string) => db.prepare(`INSERT INTO weather_cache
+    (cache_key,region_id,nx,ny,cache_type,payload,status,updated_at)
+    VALUES(?,?,0,0,?,?,'AVAILABLE',?)
+    ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload,status=excluded.status,updated_at=excluded.updated_at
+    WHERE COALESCE(julianday(${cachedObservation}),0)
+      <= julianday(json_extract(excluded.payload,'$.observedAt'))`)
+    .bind(key, key, type, payload, now.toISOString());
+  await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO weather_cache(cache_key,region_id,nx,ny,cache_type,payload,status,updated_at)
+      SELECT ? || ${cachedHour}, ? || ${cachedHour}, 0, 0, ?, payload, status, updated_at
+      FROM weather_cache WHERE cache_key=? AND status='AVAILABLE' AND ${cachedHour}>=?`)
+      .bind(historyPrefix, historyPrefix, NATIONAL_VISIBILITY_HOUR, NATIONAL_VISIBILITY_KEY, oldest.toISOString()),
+    upsert(NATIONAL_VISIBILITY_KEY, NATIONAL_VISIBILITY_KEY),
+    upsert(historyPrefix + observedAt.toISOString(), NATIONAL_VISIBILITY_HOUR),
+    db.prepare('DELETE FROM weather_cache WHERE cache_type=? AND cache_key<?')
+      .bind(NATIONAL_VISIBILITY_HOUR, `${NATIONAL_VISIBILITY_HOUR}_${oldest.toISOString()}`),
+  ]);
+}
+
 export async function readNationwideVisibility(db: D1Database | undefined, location: NationwideLocation, now: Date) {
-  const source = await getCollectedCache<KmaHourlyObservationSnapshot>(db, NATIONAL_VISIBILITY_KEY);
   const coordinates = coordinatesForLocation(location);
-  if (source?.status === 'AVAILABLE' && coordinates && cacheRecordIsFresh(source, 3 * 3_600_000, now)) {
-    const observation = nearestVisibilityObservations(source.value, [coordinates])[0];
+  if (db && coordinates) {
+    const closest = (source: CollectedCacheRecord<KmaHourlyObservationSnapshot> | null) =>
+      source?.status === 'AVAILABLE' && cacheRecordIsFresh(source, VISIBILITY_MAX_AGE_MS, now)
+        ? nearestVisibilityObservations(source.value, [coordinates])[0] : undefined;
+    const observation = closest(await getCollectedCache<KmaHourlyObservationSnapshot>(db, NATIONAL_VISIBILITY_KEY));
     if (usableVisibilityObservation(observation, now)) return observation;
+    const latestAllowed = latestVisibilityKoreanHour(now).getTime() - 9 * HOUR_MS;
+    const oldest = now.getTime() - VISIBILITY_MAX_AGE_MS;
+    const reads = [];
+    for (let at = latestAllowed; at >= oldest; at -= HOUR_MS) {
+      reads.push(getCollectedCache<KmaHourlyObservationSnapshot>(db, `${NATIONAL_VISIBILITY_HOUR}_${new Date(at).toISOString()}`));
+    }
+    const previous = (await Promise.all(reads)).map(closest).find(value => usableVisibilityObservation(value, now));
+    if (previous) return previous;
   }
   const legacy = await getCollectedCache<import('../types').CurrentVisibilityObservation>(db, collectedCacheKey.visibility(location.nx, location.ny));
   return legacy?.status === 'AVAILABLE' && usableVisibilityObservation(legacy.value, now) ? legacy.value : undefined;
 }
-export async function readNationwideRegion(db: D1Database | undefined, location: NationwideLocation, now: Date) {
+export async function readNationwideRegion(db: D1Database | undefined, location: NationwideLocation, now: Date,
+  options?: { includeTodayTimeline: boolean }) {
   location = await resolveSavedLocation(db, location, now);
-  const [forecast, legacy, point] = await Promise.all([
+  const [forecast, legacy, point, nationwideTimeline] = await Promise.all([
     readNationwideForecast(db, location.nx, location.ny, now),
     getCollectedCache<CollectedRegionBundle>(db, `COLLECTED_REGION_${location.nx}_${location.ny}`),
     readPointForecast(db, location.nx, location.ny, now),
+    options?.includeTodayTimeline ? readNationwideTodayTimeline(db, location.nx, location.ny, now) : undefined,
   ]);
   // 이전 배포 캐시는 마이그레이션 중에만 사용한다. 새 수집기는 지역별 사본을 만들지 않는다.
   const legacyForecast = legacy?.status === 'AVAILABLE' && cacheRecordIsFresh(legacy, 6 * HOUR_MS, now)
@@ -82,6 +124,9 @@ export async function readNationwideRegion(db: D1Database | undefined, location:
       baseDate: source.issue.slice(0, 8), baseTime: source.issue.slice(8) + '00', dataSource: '기상청 전국 격자 단기예보' };
   }
   if (!raw) return null;
+  if (nationwideTimeline) raw = { ...raw, timelineHourly: completeTodayTimeline(
+    now, nationwideTimeline, raw.timelineHourly ?? raw.hourly,
+  ) };
   const environmental = await readCollectedEnvironmentalData(db, location.nx, location.ny,
     legacy?.value.environmental ?? emptyEnvironmentalData(), now, coordinatesForLocation(location), location);
   const visibility = await readNationwideVisibility(db, location, now);
@@ -89,6 +134,34 @@ export async function readNationwideRegion(db: D1Database | undefined, location:
     native: !!point || !!forecast || !legacy, status: 'AVAILABLE' as const,
     updatedAt: raw.current.fetchedAt ?? legacy?.updatedAt ?? now.toISOString() };
 }
+function completeTodayTimeline(now: Date, nationwide: WeatherSnapshot[], preferred: WeatherSnapshot[]): WeatherSnapshot[] {
+  const midnight = new Date(now.getTime() + 9 * HOUR_MS).setUTCHours(0, 0, 0, 0) - 9 * HOUR_MS;
+  const timeOf = (slot: WeatherSnapshot) => Date.parse(slot.forecastAt ?? slot.observedAt);
+  const byHour = new Map(nationwide.map(slot => [timeOf(slot), slot]));
+  for (const slot of preferred) {
+    const hour = timeOf(slot);
+    const existing = byHour.get(hour);
+    const complete = slot.temperature !== undefined && slot.humidity !== undefined && slot.windSpeed !== undefined &&
+      slot.skyCondition !== undefined && slot.precipitationType !== undefined && slot.precipitationProbability !== undefined &&
+      slot.precipitationAmountRange !== undefined && slot.snowfallAmountRange !== undefined;
+    if (!existing || complete && Date.parse(slot.issuedAt ?? '') >= Date.parse(existing.issuedAt ?? '')) {
+      byHour.set(hour, slot);
+    }
+  }
+  const slots = Array.from({ length: 24 }, (_, hour): WeatherSnapshot => {
+    const instant = midnight + hour * HOUR_MS;
+    const time = new Date(instant + 9 * HOUR_MS).toISOString().slice(0, 19) + '+09:00';
+    return byHour.get(instant) ?? {
+      observedAt: time, forecastAt: time, dataRole: 'FORECAST', precipitationPeriod: null,
+      qualityFlags: ['FORECAST_SOURCE_CELL_MISSING'],
+    };
+  });
+  // 다음 날 00시 원본의 강수 구간은 오늘 23:00~24:00이다.
+  const boundary = byHour.get(midnight + 24 * HOUR_MS);
+  if (boundary) slots.push(boundary);
+  return slots;
+}
+
 export async function readNationwideWeekly(db: D1Database | undefined, location: NationwideLocation, now: Date) {
   location = await resolveSavedLocation(db, location, now);
   const [region, legacy, daily, mid] = await Promise.all([

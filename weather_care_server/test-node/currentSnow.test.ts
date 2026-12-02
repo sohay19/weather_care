@@ -41,15 +41,15 @@ describe('현재 총 적설 정규 수집', () => {
     expect(()=>parseSnowSnapshot(row(536,0,'202610101300',27.97242),'202610101320',now)).toThrow('no usable data');
   });
 
-  it('sd=tot/snow=0을 별도 예산으로 수집하며 같은 10분 안의 중복 호출을 막는다', async () => {
-    const fetcher=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(row(1,0)));
+  it('sd=tot/snow=0으로 직전 정시 자료를 수집하며 같은 15분 안의 중복 호출을 막는다', async () => {
+    const fetcher=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(row(1,0,'202610101200')));
     await Promise.all([collectCurrentSnow(db,'test-key',now),collectCurrentSnow(db,'test-key',now)]);
     expect(fetcher).toHaveBeenCalledTimes(1);
     const url=new URL(String(fetcher.mock.calls[0][0]));
     expect(url.pathname).toContain('kma_snow1.php');
-    expect(Object.fromEntries(url.searchParams)).toMatchObject({sd:'tot',snow:'0',tm:'202610101320'});
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({sd:'tot',snow:'0',tm:'202610101200'});
     expect(await currentSnowFields(db,{nx:60,ny:121,coordinates:{latitude:37,longitude:127}},now))
-      .toMatchObject({snowDepthStatus:'AVAILABLE',snowDepthCm:0,snowDepthObservedAt:'2026-10-10T13:00:00+09:00',snowDepthStationDistanceKm:0});
+      .toMatchObject({snowDepthStatus:'AVAILABLE',snowDepthCm:0,snowDepthObservedAt:'2026-10-10T12:00:00+09:00',snowDepthStationDistanceKm:0});
     expect(database.sqlite.prepare("select request_count from api_usage_daily where provider='SNOW_TOTAL'").get())
       .toMatchObject({request_count:1});
   });
@@ -72,19 +72,27 @@ describe('현재 총 적설 정규 수집', () => {
       .toEqual({snowDepthStatus:'UNAVAILABLE',snowDepthProvider:'KMA_APIHUB_SNOW_TOTAL'});
   });
 
-  it('수집 실패·모두 결측이면 기존 정상 캐시를 유지하고 백오프 뒤 재시도한다', async () => {
-    const fetcher=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(new Response(row(1,1)))
-      .mockResolvedValueOnce(new Response(row(1,-99.7))).mockResolvedValueOnce(new Response(row(1,2)));
+  it('같은 관측분을 다음 15분에 재시도하고 정상 이전 지점값을 3시간 내에서 보존한다', async () => {
+    const fetcher=vi.spyOn(globalThis,'fetch')
+      .mockResolvedValueOnce(new Response(row(1,1,'202610101200')))
+      .mockResolvedValueOnce(new Response(row(1,-99.7)))
+      .mockResolvedValueOnce(new Response(row(2,2,'202610101300',127.01)));
     await collectCurrentSnow(db,'test-key',now);
-    const later=new Date(now.getTime()+10*60_000); vi.setSystemTime(later);
+    const later=new Date('2026-10-10T14:00:00+09:00'); vi.setSystemTime(later);
     await collectCurrentSnow(db,'test-key',later);
     const cached=await getCollectedCache<{stations:{depthCm:number}[]}>(db,CURRENT_SNOW_CACHE_KEY);
     expect(cached?.value.stations[0].depthCm).toBe(1);
     await collectCurrentSnow(db,'test-key',new Date(later.getTime()+60_000));
     expect(fetcher).toHaveBeenCalledTimes(2);
-    const retry=new Date(later.getTime()+2*60_000); vi.setSystemTime(retry);
+    const retry=new Date(later.getTime()+15*60_000); vi.setSystemTime(retry);
     await collectCurrentSnow(db,'test-key',retry);
-    expect((await getCollectedCache<{stations:{depthCm:number}[]}>(db,CURRENT_SNOW_CACHE_KEY))?.value.stations[0].depthCm).toBe(2);
+    await collectCurrentSnow(db,'test-key',new Date('2026-10-10T14:30:00+09:00'));
+    expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('tm')))
+      .toEqual(['202610101200', '202610101300', '202610101300']);
+    const location = {nx:60,ny:121,coordinates:{latitude:37,longitude:127}};
+    expect(await currentSnowFields(db,location,retry)).toMatchObject({ snowDepthCm:1, snowDepthStationId:'1' });
+    expect(await currentSnowFields(db,location,new Date('2026-10-10T15:00:01+09:00')))
+      .toMatchObject({ snowDepthCm:2, snowDepthStationId:'2' });
   });
 
   it('403 이후 자동 재요청을 멈추고 결측은 미확보로 제공한다', async () => {

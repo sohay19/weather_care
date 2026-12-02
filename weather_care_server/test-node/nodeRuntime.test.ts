@@ -16,8 +16,10 @@ describe('미니 PC Node 런타임', () => {
   });
 
   it('정규 작업과 AWS 3분 점검을 각각 배치한다', () => {
-    expect(dueScheduledJobs(new Date('2026-09-17T00:00:00Z'))).toEqual(['core']);
-    expect(dueScheduledJobs(new Date('2026-09-17T00:02:00Z'))).toEqual(['radar']);
+    expect(dueScheduledJobs(new Date('2026-09-17T00:00:00Z'))).toEqual(['core', 'hourly-surface-observation']);
+    expect(dueScheduledJobs(new Date('2026-09-17T00:01:00Z'))).toEqual(['forecast-timeline-backfill']);
+    expect(dueScheduledJobs(new Date('2026-09-17T00:31:00Z'))).toEqual(['forecast-timeline-backfill']);
+    expect(dueScheduledJobs(new Date('2026-09-17T00:02:00Z'))).toEqual(['grid-observation-retry', 'radar']);
     expect(dueScheduledJobs(new Date('2026-09-17T00:09:00Z'))).toEqual(['observation']);
     expect(dueScheduledJobs(new Date('2026-09-17T00:07:00Z'))).toEqual(['road-ice']);
     expect(dueScheduledJobs(new Date('2026-09-17T00:17:00Z'))).toEqual(['radar']);
@@ -29,7 +31,7 @@ describe('미니 PC Node 런타임', () => {
   it('격자 부가자료 수집을 예정된 분에 배치한다', () => {
     expect(dueScheduledJobs(new Date('2026-10-14T00:05:00Z'))).toEqual(['grid-lightning']);
     expect(dueScheduledJobs(new Date('2026-10-14T00:06:00Z'))).toEqual([
-      'observation', 'grid-hourly',
+      'observation', 'grid-observation-retry', 'grid-hourly',
     ]);
     expect(dueScheduledJobs(new Date('2026-10-14T00:19:00Z'))).toEqual([
       'grid-river-flow',

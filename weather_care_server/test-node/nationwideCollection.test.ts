@@ -9,13 +9,14 @@ import { AirKoreaForecastProvider, AIRKOREA_FORECAST_AREAS } from '../src/provid
 import { saveCollectedSourceVersion } from '../src/database/collectedWeatherRepository';
 import { latestMidTermIssueTimes } from '../src/providers/weather/kmaMidTermProvider';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runWeatherCollectionJob } from '../src/collection/weatherCollectionJob';
+import { runHourlySurfaceObservationJob, runWeatherCollectionJob } from '../src/collection/weatherCollectionJob';
 import { SqliteD1Database, runSqliteMigrations } from '../src/node/sqliteD1';
 import { nodeServerEnv } from '../src/node/runtime';
 import { KmaDailyObservationProvider } from '../src/providers/weather/kmaDailyObservationProvider';
 import { KmaHourlyObservationProvider } from '../src/providers/weather/kmaHourlyObservationProvider';
 import { KmaSnowObservationProvider } from '../src/providers/weather/kmaSnowObservationProvider';
-import { NATIONAL_DAILY_KEY, NATIONAL_VISIBILITY_KEY, readNationwideVisibility } from '../src/services/nationwideWeatherCache';
+import { NATIONAL_DAILY_KEY, NATIONAL_VISIBILITY_KEY, readNationwideVisibility,
+  saveNationwideVisibility } from '../src/services/nationwideWeatherCache';
 import { saveCollectedCache, getCollectedCache } from '../src/database/collectedWeatherRepository';
 import { inspectOperationalPrewarm } from '../src/node/prewarmNationwide';
 
@@ -44,7 +45,7 @@ describe('대표 격자와 무관한 전국 원본 수집', () => {
     await runWeatherCollectionJob(env, { now: new Date('2026-10-04T09:00:00+09:00'), collectCore: false, collectHourlyObservations: true });
     await runWeatherCollectionJob(env, { now: new Date('2026-10-04T09:59:59+09:00'), collectCore: false, collectHourlyObservations: true });
     expect(source).toHaveBeenCalledOnce();
-    expect(source).toHaveBeenCalledWith(new Date('2026-10-04T07:00:00Z'), { includeVisibility: true });
+    expect(source).toHaveBeenCalledWith(new Date('2026-10-04T08:00:00Z'), { includeVisibility: true });
     expect((await readNationwideVisibility(env.DB, { nx: 60, ny: 121, coordinates: { latitude: 37.25, longitude: 127 } }, now))?.stationId).toBe('A');
     expect((await readNationwideVisibility(env.DB, { nx: 60, ny: 121, coordinates: { latitude: 37.29, longitude: 127 } }, now))?.stationId).toBe('B');
     expect(database.sqlite.prepare("SELECT COUNT(*) AS n FROM weather_cache WHERE cache_type='COLLECTED_VISIBILITY'").get()).toEqual({ n: 0 });
@@ -64,6 +65,42 @@ describe('대표 격자와 무관한 전국 원본 수집', () => {
         visibilityMeters: 1000, provider: 'KMA_ASOS' }, updatedAt: now });
     expect((await readNationwideVisibility(env.DB, location, now))?.stationId).toBe('B');
     expect(await readNationwideVisibility(env.DB, location, new Date('2026-10-04T12:00:01+09:00'))).toBeUndefined();
+  });
+
+  it('새 시정이 비었거나 아직 표시 대상이 아니면 배포 전 캐시도 3시간 안에서 사용한다', async () => {
+    const env = nodeServerEnv(database, {});
+    const location = { nx: 60, ny: 121, coordinates: { latitude: 37.25, longitude: 127 } };
+    const observed = (hour: string, visibilityMeters: number) => ({
+      observedAt: `2026-10-04T${hour}:00:00+09:00`,
+      stations: [{ observedAt: `20261004${hour}00`, stationId: 'A', latitude: 37.25, longitude: 127, visibilityMeters }],
+    });
+    await saveCollectedCache(env.DB, { key: NATIONAL_VISIBILITY_KEY, type: NATIONAL_VISIBILITY_KEY,
+      value: observed('07', 700), updatedAt: new Date('2026-10-04T09:00:00+09:00') });
+    await saveNationwideVisibility(env.DB, { ...observed('08', 800), stations: [] }, now);
+    await saveNationwideVisibility(env.DB, observed('09', 900), now);
+    expect((await readNationwideVisibility(env.DB, location, now))?.visibilityMeters).toBe(700);
+    await saveNationwideVisibility(env.DB, observed('07', 701), now);
+    expect((await getCollectedCache(env.DB, NATIONAL_VISIBILITY_KEY))?.value).toMatchObject({
+      observedAt: '2026-10-04T09:00:00+09:00',
+    });
+    expect((await readNationwideVisibility(env.DB, location, now))?.visibilityMeters).toBe(701);
+    expect((await readNationwideVisibility(env.DB, location, new Date('2026-10-04T10:00:00+09:00')))?.visibilityMeters).toBe(900);
+    expect(await readNationwideVisibility(env.DB, location, new Date('2026-10-04T12:00:01+09:00'))).toBeUndefined();
+  });
+
+  it('적설·가시거리 같은 정시 자료는 15분 네 구간만 시도하고 다음 한 시간에서 교체한다', async () => {
+    const env = nodeServerEnv(database, { KMA_APIHUB_KEY: 'synthetic' });
+    const visibility = vi.spyOn(KmaHourlyObservationProvider.prototype, 'getObservationsAt')
+      .mockRejectedValue(new DOMException('timeout', 'TimeoutError'));
+    const snow = vi.spyOn(KmaSnowObservationProvider.prototype, 'getSnapshot')
+      .mockRejectedValue(new DOMException('timeout', 'TimeoutError'));
+    for (const time of ['09:00', '09:00', '09:10', '09:15', '09:30', '09:45', '10:00']) {
+      await runHourlySurfaceObservationJob(env, new Date(`2026-10-04T${time}:00+09:00`));
+    }
+    expect(visibility.mock.calls.map(([target]) => target.toISOString())).toEqual([
+      ...Array(4).fill('2026-10-04T08:00:00.000Z'), '2026-10-04T09:00:00.000Z',
+    ]);
+    expect(snow).toHaveBeenCalledTimes(5);
   });
 
   it('과거 일 관측은 전국 관측소 원본을 저장하고 같은 완료 날짜를 중복 수집하지 않는다', async () => {
@@ -142,7 +179,7 @@ it('설치 없는 전체 수집에서도 전국 항목을 갱신하고 대기질
     metricAvailability: Object.fromEntries(dates.map(date => [date, { ws_max: 'AVAILABLE' as const }])),
     stations: dates.map(date => ({ date, stationId: '108', latitude: 37.57, longitude: 126.96, minTemperature: 15, maxTemperature: 25, snowfallAmount: 0 })) });
   await runWeatherCollectionJob(env, { now });
-  await runWeatherCollectionJob(env, { now: new Date(now.getTime() + 4200000) });
+  await runWeatherCollectionJob(env, { now: new Date('2026-10-04T10:30:00+09:00') });
   expect(KmaSnowObservationProvider.prototype.getSnapshot).toHaveBeenCalledTimes(2);
   expect((await getCollectedCache<{ stations: unknown[] }>(env.DB, 'COLLECTED_NATIONWIDE_SNOW_TOTAL'))?.value.stations).toHaveLength(1);
   expect(database.sqlite.prepare("SELECT COUNT(*) AS n FROM api_usage_daily WHERE provider='SNOW_TOTAL'").get()).toEqual({ n: 0 });

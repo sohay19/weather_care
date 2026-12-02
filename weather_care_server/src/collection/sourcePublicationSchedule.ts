@@ -2,6 +2,7 @@ const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 export const HOUR_MS = 60 * MINUTE_MS;
 export const FORECAST_RETRY_MS = 30 * MINUTE_MS;
+export const HOURLY_OBSERVATION_RETRY_MINUTES = 15;
 
 export function scheduledPublicationAttempt(
   issue: string, now: Date, periodHours: number, maxRetries?: number,

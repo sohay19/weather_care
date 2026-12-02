@@ -44,6 +44,24 @@ export interface ParsedGrid {
   values: number[];
 }
 
+const validCoreObservation = { T1H: validTemperature, REH: validHumidity, WSD: validWindSpeed };
+
+export function missingCoreGridObservationFields(
+  snapshot: GridObservationSnapshot, grids: readonly KmaObservationGridPoint[],
+) {
+  return REQUIRED_GRID_OBSERVATION_VARIABLES.filter((field) => {
+    const layer = snapshot.fields[field];
+    return layer && grids.some((grid) => !validCoreObservation[field](valueAt(layer, grid)));
+  });
+}
+
+export function preserveValidCoreObservationCells(
+  field: typeof REQUIRED_GRID_OBSERVATION_VARIABLES[number], previous: ParsedGrid, incoming: ParsedGrid,
+): ParsedGrid {
+  const isValid = validCoreObservation[field];
+  return { ...incoming, values: incoming.values.map((value, index) => isValid(value) ? value : previous.values[index]) };
+}
+
 export class KmaGridObservationProviderError extends Error {
   constructor(message: string) {
     super(message);

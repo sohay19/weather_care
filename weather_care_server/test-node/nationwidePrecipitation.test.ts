@@ -193,7 +193,8 @@ describe('전국 정밀 강수 선수집', () => {
     { name: '유효 관측', uvIndex: 1.7, observedAt: '2026-12-01T15:20:00+09:00', available: true },
     { name: '실제 0 관측', uvIndex: 0, observedAt: '2026-12-01T15:20:00+09:00', available: true },
     { name: '관측 누락', uvIndex: undefined, observedAt: undefined, available: false },
-    { name: '30분 초과 관측', uvIndex: 3.1, observedAt: '2026-12-01T14:59:00+09:00', available: false },
+    { name: '31분 전 관측', uvIndex: 3.1, observedAt: '2026-12-01T14:59:00+09:00', available: true },
+    { name: '1시간 초과 관측', uvIndex: 3.1, observedAt: '2026-12-01T14:29:00+09:00', available: false },
   ])('설치 0건 GPS의 환경·특보·겨울 도로를 캐시로 반환하고 UV 예보와 $name을 구분한다', async ({ uvIndex, observedAt, available }) => {
     const winter = new Date('2026-12-01T06:30:00Z');
     vi.useFakeTimers();

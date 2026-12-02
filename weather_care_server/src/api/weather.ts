@@ -273,7 +273,7 @@ router.get('/today', async (c) => {
       roadIceRecord, roadIceSnapshotRecord, preciseRoadControlRecord, weeklyRecord,
       visibilityRecord, ultraShortRecord, nationwidePrecipitation,
       roadControlSnapshotRecord, snowFields, uvFields] = await Promise.all([
-      readNationwideRegion(weatherDatabase(c.env), location, generatedAt),
+      readNationwideRegion(weatherDatabase(c.env), location, generatedAt, { includeTodayTimeline: true }),
       settingsForRequest(
       c.env.DB,
       c.req.query('installationId'),
@@ -1313,7 +1313,7 @@ export function buildTimeline(
 
   return slots.map(({ displayHour, item }, index) => {
     const timeLabel = String(displayHour).padStart(2, '0');
-    if (!item) {
+    if (!item || item.qualityFlags?.includes('FORECAST_SOURCE_CELL_MISSING')) {
       return {
         timeLabel,
         stateLabel: '시간별 예보를 확인하세요',

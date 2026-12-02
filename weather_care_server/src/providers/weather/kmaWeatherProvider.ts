@@ -422,7 +422,7 @@ export function buildForecastFromItems(
   };
 }
 
-function snapshotFromSlot(
+export function snapshotFromSlot(
   slotKey: string,
   categories: Map<string, string>,
   base: BaseDateTime,

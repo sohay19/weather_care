@@ -1,10 +1,11 @@
 import { gzipSync, gunzipSync } from 'fflate';
-import { buildForecastFromItems, latestBaseDateTimes, type KmaForecastItem } from '../providers/weather/kmaWeatherProvider';
+import { buildForecastFromItems, latestBaseDateTimes, snapshotFromSlot, type KmaForecastItem } from '../providers/weather/kmaWeatherProvider';
 import { compactClock, compactTime, NATIONAL_FORECAST_VARIABLES, NATIONAL_FORECAST_REQUIRED_VARIABLES,
   isExtendedForecast, nationwideForecastSchedule, type NationalForecastRequest, type NationalForecastVariable } from '../providers/weather/kmaNationwideForecastProvider';
 import type { ParsedGrid } from '../providers/weather/kmaGridObservationProvider';
 import type { WeatherForecast } from '../providers/weather/weatherProvider';
 import { HOUR_MS } from '../collection/sourcePublicationSchedule';
+import type { WeatherSnapshot } from '../types';
 
 interface FieldRow { issue: string; valid: string; variable: NationalForecastVariable; payload: string; updatedAt: string }
 const decoded = new Map<string, DataView>();
@@ -54,11 +55,7 @@ export async function readNationwideForecast(db: D1Database | undefined, nx: num
     .bind(`$.blocks[${Math.floor(index / BLOCK_CELLS)}]`, start.toISOString().replace(/[-:T]/g, '').slice(0, 10),
       new Date(start.getTime() + 5 * 86_400_000).toISOString().replace(/[-:T]/g, '').slice(0, 10), cutoff,
       oldestIssue, morningFullHour, oldestFullIssue, fullThreshold, full.coverageIssue).all<FieldRow>();
-  const slots = new Map<string, Map<string, FieldRow[]>>();
-  for (const row of results.results) {
-    const byIssue = slots.get(row.valid) ?? new Map<string, FieldRow[]>();
-    const fields = byIssue.get(row.issue) ?? []; fields.push(row); byIssue.set(row.issue, fields); slots.set(row.valid, byIssue);
-  }
+  const slots = fieldsByValidTime(results.results);
   const items: KmaForecastItem[] = [];
   const fetchedAt = new Map<string, string>();
   const missingWindDirection = new Set<string>();
@@ -105,6 +102,61 @@ export async function readNationwideForecast(db: D1Database | undefined, nx: num
     return forecast;
   }
   catch { return null; }
+}
+
+export async function readNationwideTodayTimeline(db: D1Database | undefined, nx: number, ny: number, now: Date): Promise<WeatherSnapshot[]> {
+  if (!db || !Number.isInteger(nx) || !Number.isInteger(ny) || nx < 1 || nx > 149 || ny < 1 || ny > 253) return [];
+  const start = new Date(now.getTime() + 9 * HOUR_MS); start.setUTCHours(0, 0, 0, 0);
+  const end = new Date(start.getTime() + 24 * HOUR_MS);
+  const latest = latestBaseDateTimes(now, 1)[0];
+  const index = (ny - 1) * 149 + nx - 1;
+  const blockCells = Math.min(BLOCK_CELLS, 37_697 - Math.floor(index / BLOCK_CELLS) * BLOCK_CELLS);
+  const required = NATIONAL_FORECAST_REQUIRED_VARIABLES;
+  const results = await db.prepare(`WITH complete AS (
+    SELECT issue_time,valid_time FROM nationwide_forecast_fields
+    WHERE valid_time BETWEEN ? AND ? AND issue_time <= ? AND issue_time < valid_time
+      AND variable IN (${required.map(() => '?').join(',')})
+    GROUP BY issue_time,valid_time HAVING COUNT(*) = ?
+  ) SELECT f.issue_time AS issue,f.valid_time AS valid,f.variable,
+    json_extract(CASE WHEN json_valid(f.payload) THEN f.payload ELSE '{}' END, ?) AS payload,f.updated_at AS updatedAt
+    FROM complete JOIN nationwide_forecast_fields f USING (issue_time,valid_time)
+    WHERE f.variable NOT IN ('TMN','TMX') ORDER BY f.valid_time,f.issue_time DESC`)
+    .bind(compactTime(start), compactTime(end), latest.baseDate + latest.baseTime.slice(0, 2), ...required,
+      required.length, `$.blocks[${Math.floor(index / BLOCK_CELLS)}]`).all<FieldRow>();
+  const timeline: WeatherSnapshot[] = [];
+  for (const [valid, issues] of fieldsByValidTime(results.results)) {
+    for (const [issue, rows] of issues) {
+      try {
+        const categories = new Map<string, string>();
+        const usableVariables = new Set<NationalForecastVariable>();
+        for (const row of rows) {
+          const value = valueAt(row, index % BLOCK_CELLS, blockCells);
+          if (!validValue(row.variable, value)) continue;
+          const field = item(row, nx, ny, value);
+          categories.set(field.category, field.fcstValue);
+          usableVariables.add(row.variable);
+        }
+        if (!required.every(variable => usableVariables.has(variable))) continue;
+        const fetchedAt = new Date(rows.map(row => row.updatedAt).sort()[0]);
+        const snapshot = snapshotFromSlot(valid + '00', categories,
+          { baseDate: issue.slice(0, 8), baseTime: issue.slice(8) + '00' }, fetchedAt);
+        if (!snapshot) continue;
+        if (!categories.has('VEC')) snapshot.qualityFlags = [...(snapshot.qualityFlags ?? []), 'WIND_DIRECTION_UNAVAILABLE'];
+        timeline.push(snapshot);
+        break;
+      } catch { console.error(JSON.stringify({ event: 'national_forecast_cache_corrupt', issue, valid })); }
+    }
+  }
+  return timeline;
+}
+
+function fieldsByValidTime(rows: FieldRow[]): Map<string, Map<string, FieldRow[]>> {
+  const slots = new Map<string, Map<string, FieldRow[]>>();
+  for (const row of rows) {
+    const byIssue = slots.get(row.valid) ?? new Map<string, FieldRow[]>();
+    const fields = byIssue.get(row.issue) ?? []; fields.push(row); byIssue.set(row.issue, fields); slots.set(row.valid, byIssue);
+  }
+  return slots;
 }
 
 function valueAt(row: FieldRow, index: number, cells: number): number {

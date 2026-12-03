@@ -11,9 +11,6 @@ export async function collectNationwideForecast(db: D1Database, key: string, now
   if (!key.trim()) throw new Error('KMA APIHub key is not configured');
   if (await db.prepare("SELECT cache_key FROM weather_cache WHERE cache_key='NATIONAL_FORECAST_AUTHORIZATION_BLOCK'").first()) return;
   const plan = nationwideForecastPlan(now);
-  await db.prepare(`INSERT OR IGNORE INTO weather_cache(cache_key,region_id,nx,ny,cache_type,payload,status,updated_at)
-    VALUES('NATIONAL_BOOTSTRAP','NATIONAL_BOOTSTRAP',0,0,'NATIONAL_BOOTSTRAP','{}','AVAILABLE',?)`)
-    .bind(now.toISOString()).run();
   const existing = await db.prepare('SELECT issue_time AS issue,valid_time AS valid,variable FROM nationwide_forecast_fields').all<NationalForecastRequest>();
   const present = new Set(existing.results.map((r) => `${r.issue}:${r.valid}:${r.variable}`));
   const missing = plan.filter((r) => !present.has(`${r.issue}:${r.valid}:${r.variable}`))

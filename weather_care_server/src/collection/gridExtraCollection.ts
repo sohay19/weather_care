@@ -1,4 +1,5 @@
 import { apiHubBudgetedFetch } from '../services/apiHubFetch';
+import { KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS } from './khoaStationCatalog';
 import { hrfcoStationCoordinates } from './stationCoordinates';
 import { getGridExtraSnapshot, gridExtraSnapshotExists, reserveGridExtraRequest,
   saveGridExtraSnapshot } from '../database/gridExtraRepository';
@@ -165,11 +166,17 @@ async function collectOne(input: {
   db: D1Database; source: Source; targetId: string; slot: string;
   now: Date; load: () => Promise<unknown>; once?: boolean;
 }): Promise<boolean> {
-  if (await gridExtraSnapshotExists(input.db, input.source, input.targetId, input.slot)) return true;
+  const { db, source, targetId, slot } = input;
+  const tideExtreme = source === 'KHOA_TIDE_EXTREME';
+  const stored = tideExtreme
+    ? (await getGridExtraSnapshot<RecordValue[]>(db, source, targetId, slot))?.length
+    : await gridExtraSnapshotExists(db, source, targetId, slot);
+  if (stored) return true;
   if (input.once && !await claimPublicationAttempt(input.db,
     `GRID_EXTRA_ATTEMPT_${input.source}_${input.targetId}_${input.slot}`, new Date(input.slot), input.now)) return false;
   try {
     const payload = await input.load();
+    if (tideExtreme && Array.isArray(payload) && payload.length === 0) throw new Error('GRID_EXTRA_EMPTY_DATA');
     await saveGridExtraSnapshot(input.db, {
       source: input.source, targetId: input.targetId, slot: input.slot,
       payload, collectedAt: input.now,
@@ -213,7 +220,8 @@ export async function collectGridHourly(input: {
   if (input.khoaKey) {
     const khoa = (source: Source, path: string, params: Record<string, string>) =>
       fetchAllPages({ db, source, path, params, key: input.khoaKey!, now, fetcher });
-    for (const code of config.tideStations) add('KHOA_TIDE_OBS', code, slot, async () =>
+    for (const code of config.tideStations.filter(code => !KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS.has(code)))
+      add('KHOA_TIDE_OBS', code, slot, async () =>
       normalizeKhoa(await khoa('KHOA_TIDE_OBS', '/1192136/dtRecent/GetDTRecentApiService',
         { obsCode: code, reqDate: date, min: '60' }),
       { name: 'obsvtrNm', observedAt: 'obsrvnDt', tideCm: 'bscTdlvHgt',

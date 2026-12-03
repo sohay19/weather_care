@@ -16,31 +16,18 @@ export function apiHubBudgetedFetch(input: {
       `${input.sourceVersion ?? input.now.toISOString().slice(0, 13)}:${cleanUrl.href}`));
     const attemptKey = 'APIHUB_ATTEMPT_' + Array.from(new Uint8Array(fingerprint), (b) => b.toString(16).padStart(2, '0')).join('');
     const prior = await input.db.prepare('SELECT cache_key FROM weather_cache WHERE cache_key = ?').bind(attemptKey).first();
-    const bootstrap = await input.db.prepare("SELECT updated_at FROM weather_cache WHERE cache_key = 'NATIONAL_BOOTSTRAP'")
-      .first<{ updated_at: string }>();
-    const initial = !bootstrap || accountedAt.getTime() - Date.parse(bootstrap.updated_at) < 86_400_000;
     const retry = input.retry || !!prior;
     const group = input.provider === 'GRID_OBSERVATION_HISTORY' || /DIAGNOSTIC|HISTORY/.test(input.provider)
       ? 'HISTORY' : /GRID_OBSERVATION/.test(input.provider) &&
         !['VEC','PTY','RN1'].includes(cleanUrl.searchParams.get('vars') ?? '') ? 'CORE'
       : input.provider === 'NATIONAL_SHORT_FORECAST' ? 'FORECAST' : 'OTHER';
     const provider = retry ? `APIHUB_RETRY_${group}` : input.provider;
-    const retryLimit = initial ? 100_000_000 : 400_000_000;
-    const share = (initial ? { CORE: 0.5, FORECAST: 0.3, OTHER: 0.15, HISTORY: 0.05 }
-      : { CORE: 0.4, FORECAST: 0.3, OTHER: 0.15, HISTORY: 0.15 })[group];
-    if (!await reserveApiHubBudget(input.db, provider, 1, input.maxBytes, accountedAt,
-      retry ? { providerDailyByteLimit: retryLimit * share, retryDailyByteLimit: retryLimit } : undefined)) {
-      const budget = await input.db.prepare(`SELECT COALESCE(SUM(response_bytes),0) AS bytes
-        FROM api_usage_daily WHERE usage_date=? AND (provider='APIHUB_RETRY' OR provider GLOB 'APIHUB_RETRY_*')`)
-        .bind(new Date(accountedAt.getTime() + 9 * 3_600_000).toISOString().slice(0,10)).first<{bytes:number}>();
+    if (!await reserveApiHubBudget(input.db, provider, 1, input.maxBytes, accountedAt)) {
       const nextDay = new Date(accountedAt.getTime() + 9 * 3_600_000);
       nextDay.setUTCHours(24,0,0,0);
-      const resetAt = new Date(nextDay.getTime() - 9 * 3_600_000).getTime();
-      const expandedAt = bootstrap ? Date.parse(bootstrap.updated_at) + 86_400_000 : resetAt;
-      const nextRetryAt = initial && expandedAt > accountedAt.getTime() && expandedAt < resetAt
-        ? expandedAt : resetAt;
+      const nextRetryAt = nextDay.getTime() - 9 * 3_600_000;
       console.warn(JSON.stringify({ event:'apihub_budget_blocked', originalProvider:input.provider, provider,
-        retry, retryBytes:budget?.bytes, retryLimit, nextRetryAt:new Date(nextRetryAt).toISOString() }));
+        retry, reservedBytes: input.maxBytes, nextRetryAt:new Date(nextRetryAt).toISOString() }));
       throw Object.assign(new Error('APIHUB_BUDGET_EXHAUSTED'), { nextRetryAt });
     }
     await input.db.prepare(`INSERT INTO weather_cache(cache_key,region_id,nx,ny,cache_type,payload,status,updated_at)

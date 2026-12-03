@@ -132,9 +132,34 @@ describe('collection mail', () => {
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
     apply([],startOfDelayedDigest);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
-    expect(mails[0].subject).toContain('2건');
-    expect(mails[0].text).toContain('도로 통제');
+    expect(mails[0].subject).toContain('1건');
+    expect(mails[0].text).not.toContain('도로 통제');
     expect(mails[0].text).not.toContain('육상·해상 특보');
+  });
+
+  it('uses a newer successful API response to cancel a gap awaiting SMTP', async () => {
+    const access = {event:'weather_access',status:200,route:'/api/v1/weather/weekly',nx:58,ny:125};
+    apply([entry(1,{...access,fields:{weeklyCompleteDaysCount:6}})], first+15*60_000);
+    expect(db.prepare("SELECT COUNT(*) n FROM collection_mail WHERE sent IS NULL").get()?.n).toBe(1);
+    apply([entry(16*60,{...access,fields:{weeklyCompleteDaysCount:7}})], first+17*60_000);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+  });
+
+  it('checks the same-hour visibility history even when the latest cache is absent', async () => {
+    db.exec('CREATE TABLE weather_cache (cache_key TEXT PRIMARY KEY, status TEXT, updated_at TEXT, payload TEXT)');
+    const put = db.prepare("INSERT INTO weather_cache VALUES (?,'AVAILABLE',?,?)");
+    put.run('COLLECTED_NATIONWIDE_VISIBILITY_HOUR_2026-11-30T02:00:00.000Z',
+      '2026-11-30T03:00:00.000Z', JSON.stringify({
+        observedAt:'2026-11-30T11:00:00+09:00', stations:[{visibilityMeters:0}],
+      }));
+    const row = entry(1,{event:'apihub_request_failed',originalProvider:'ASOS_VISIBILITY',
+      sourceVersion:'2026-11-30T12:00:00+09:00',failureReason:'TIMEOUT'});
+    applyCollectionAlerts(db,{rows:[row],now:startOfDelayedDigest,missingKeys:[],cursor:'1',
+      coverageFor:createCollectionCoverageReader(db,startOfDelayedDigest)});
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
+    applyCollectionAlerts(db,{rows:[entry(3600,row.event)],now:first+135*60_000,missingKeys:[],cursor:'3600',
+      coverageFor:createCollectionCoverageReader(db,first+135*60_000)});
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
   });
 
   it('waits one hour for live UV and ignores a cache write containing only an older observation', async () => {
@@ -146,6 +171,7 @@ describe('collection mail', () => {
       sourceVersion:'2026-11-30T03:00:00.000Z',failureReason:'TIMEOUT'});
     const collect = (rows: JournalEntry[], now: number) => {
       applyCollectionAlerts(db,{rows,now,missingKeys:[],cursor:row.cursor,
+        coverageFor:createCollectionCoverageReader(db,now),
         updatedFor:createCollectionUpdateReader(db,now)});
     };
     put.run('COLLECTED_UV_OBSERVATIONS',savedAt,JSON.stringify([{stationId:'A',
@@ -158,7 +184,7 @@ describe('collection mail', () => {
     collect([],startOfDelayedDigest);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[0].text).toContain('자외선 실측');
-    expect(mails[0].text).toContain('1시간 이상 갱신되지 않은');
+    expect(mails[0].text).toContain('1시간 이상 지나도 앱에 표시할 자료가 없는');
     collect([],startOfDelayedDigest+60_000);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
   });
@@ -205,7 +231,7 @@ describe('collection mail', () => {
     db.prepare('INSERT INTO collection_mail (id,kind,payload,created) VALUES (?,?,?,?)').run('legacy','missing',
       JSON.stringify({start,end:start+15*60_000,entries:[{issue,signals:2}],part:1,parts:1}),start+15*60_000);
     const collect = (now: number) => applyCollectionAlerts(db,{rows:[],now,missingKeys:[],cursor:'',
-      updatedFor:() => false});
+      coverageFor:() => 'missing'});
     collect(first+15*60_000);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
     expect(db.prepare('SELECT COUNT(*) n FROM collection_issue').get()?.n).toBe(1);
@@ -226,6 +252,7 @@ describe('collection mail', () => {
     })];
     const collect = (rows: JournalEntry[], now: number) => applyCollectionAlerts(db,{
       rows,now,missingKeys:[],cursor:'two-stations',updatedFor:createCollectionUpdateReader(db,now),
+      coverageFor:createCollectionCoverageReader(db,now),
     });
     collect(rows,first+15*60_000);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
@@ -244,8 +271,9 @@ describe('collection mail', () => {
     collect([],startOfTideDigest);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[1].text).toContain('실패 후 3시간 이상');
-    expect(mails[1].text).toContain('| B, C |');
+    expect(mails[1].text).toContain('| C |');
     expect(mails[1].text).not.toContain('| A');
+    expect(mails[1].text).not.toContain('| B');
     expect(db.prepare("SELECT created FROM collection_mail WHERE sent IS NOT NULL ORDER BY created DESC LIMIT 1").get()?.created)
       .toBe(startOfTideDigest);
   });
@@ -260,7 +288,7 @@ describe('collection mail', () => {
       JSON.stringify({start,end:start+15*60_000,entries:[{issue:{...issue,scopes:['A','B']},signals:2}],
         part:1,parts:1}),startOfDelayedDigest);
     const collect = (now: number, hasA: boolean) => applyCollectionAlerts(db,{
-      rows:[],now,missingKeys:[],cursor:'',updatedFor:x => hasA && (x.scopes ?? [x.scope]).every(s => s === 'A'),
+      rows:[],now,missingKeys:[],cursor:'',coverageFor:x => hasA && x.scope === 'A' ? 'covered' : 'missing',
     });
     collect(startOfDelayedDigest,false);
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
@@ -319,30 +347,29 @@ describe('grouped budget and collection digest', () => {
       expect(mails[0].text).toContain(expected);
   });
 
-  it('reports a blocked retry once in its interval and omits unverified carryover',async()=>{
+  it('omits a covered or unverified retry block and includes the cause for a confirmed app gap',async()=>{
     applyCollectionAlerts(db,{rows:nationalBlock(2),now:first+15*60_000,missingKeys:[],
       cursor:'first',budgetFor,coverageFor:()=> 'covered'});
-    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
-    expect(mails[0].subject).toContain('1건');
-    expect(mails[0].text).toContain('이번 구간 처음 전송 차단');
-    expect(mails[0].text).toContain('119,092,163바이트 / 최대 120,000,000바이트');
-    expect(mails[0].text).not.toContain('APIHUB_RETRY_OTHER');
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
     applyCollectionAlerts(db,{rows:[
       entry(1200,{event:'national_forecast_collection_completed',missingFields:2,plannedFields:946,stopped:false}),
     ],now:first+29*60_000,missingKeys:[],cursor:'second',budgetFor,
       forecastGaps:()=>[{target:scope,item:'REH'},{target:scope,item:'SKY'}]});
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
     applyCollectionAlerts(db,{rows:nationalBlock(1900),now:first+45*60_000,missingKeys:[],
-      cursor:'third',budgetFor});
+      cursor:'third',budgetFor,coverageFor:()=> 'missing'});
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
-    expect(mails[1].text).toContain('이전 누락 지속 · 이번 구간 재시도도 전송 차단');
+    expect(mails[0].subject).toContain('1건');
+    expect(mails[0].text).toContain('이전 누락 지속 · 이번 구간 재시도도 전송 차단');
+    expect(mails[0].text).toContain('119,092,163바이트 / 최대 120,000,000바이트');
+    expect(mails[0].text).not.toContain('APIHUB_RETRY_OTHER');
   });
 
   it('removes a queued blocked retry once the exact forecast is stored', async () => {
     db.exec('CREATE TABLE nationwide_forecast_fields (issue_time TEXT, valid_time TEXT, variable TEXT)');
     const now=first+15*60_000;
     applyCollectionAlerts(db,{rows:nationalBlock(2),now,missingKeys:[],cursor:'first',budgetFor,
-      coverageFor:createCollectionCoverageReader(db,now)});
+      coverageFor:()=> 'missing'});
     expect(db.prepare("SELECT COUNT(*) n FROM collection_mail WHERE sent IS NULL").get()?.n).toBe(1);
     db.prepare('INSERT INTO nationwide_forecast_fields VALUES (?,?,?)').run(...scope.split(':'),'REH');
     applyCollectionAlerts(db,{rows:[],now:now+60_000,missingKeys:[],cursor:'first',budgetFor,
@@ -350,7 +377,7 @@ describe('grouped budget and collection digest', () => {
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
   });
 
-  it('waits one hour even when the AWS fallback exhausts its requests', async () => {
+  it('does not report AWS retry exhaustion without evidence of an app gap', async () => {
     db.exec('CREATE TABLE weather_cache (cache_key TEXT PRIMARY KEY, status TEXT, updated_at TEXT, payload TEXT)');
     const now = first+15*60_000;
     const target = 'AWS_HOURLY_OBSERVATION_202611301200';
@@ -366,15 +393,14 @@ describe('grouped budget and collection digest', () => {
       updatedFor:createCollectionUpdateReader(db,now)});
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
     applyCollectionAlerts(db,{rows:[],now:startOfDelayedDigest,missingKeys:[],cursor:'185',
-      updatedFor:createCollectionUpdateReader(db,startOfDelayedDigest)});
-    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
-    expect(mails[0].text).toContain('AWS 정각 보조 관측');
+      coverageFor:createCollectionCoverageReader(db,startOfDelayedDigest)});
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(0);
   });
 
   it('keeps budget evidence for each blocked round in the same digest',async()=>{
     const nextScope = '2026113014:2026113016';
     applyCollectionAlerts(db,{rows:[...nationalBlock(2),...nationalBlock(80,nextScope)],
-      now:first+15*60_000,missingKeys:[],cursor:'two-rounds',budgetFor});
+      now:first+15*60_000,missingKeys:[],cursor:'two-rounds',budgetFor,coverageFor:()=> 'missing'});
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[0].subject).toContain('2건');
     expect(mails[0].text.match(/119,092,163바이트 \/ 최대 120,000,000바이트/g)).toHaveLength(2);
@@ -391,7 +417,7 @@ describe('grouped budget and collection digest', () => {
     }
     rows.push(entry(1,{event:'mid_term_supported_regions_collected',expectedIssue:'202611300600',completed:0,
       total:176},'total'));
-    applyCollectionAlerts(db,{rows,now:first+15*60_000,missingKeys:[],cursor:'mid',budgetFor});
+    applyCollectionAlerts(db,{rows,now:first+15*60_000,missingKeys:[],cursor:'mid',budgetFor,coverageFor:()=> 'missing'});
     expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
     expect(mails[0].subject).toContain('1건');
     for(const expected of ['9,000건 / 최대 9,000건','11B10101, 11B10102','미확보 176개'])

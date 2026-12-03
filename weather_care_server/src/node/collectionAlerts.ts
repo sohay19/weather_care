@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ReminderMail } from './apiRenewalReminder';
 import { HOUR_MS } from '../collection/sourcePublicationSchedule';
+import { KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS } from '../collection/khoaStationCatalog';
 import { budgetEpisodeKey, enrichDigestSignals, groupDigestSignals, mergeBudgetDetails, normalizeIssueTarget, observationTime, unique,
   type BudgetStatus, type CollectionBudget, type MissingForecast } from './collectionAlertDigest';
 import { isBudgetReason } from './collectionAlertBudget';
@@ -58,6 +59,25 @@ function collectionGraceHours(issue: CollectionIssue): number {
   if (!hasHourlyCollection(issue)) return 0;
   return issue.source === 'KHOA_TIDE_OBS' ? 3 : 1;
 }
+
+function weatherResponseAvailability(event: LogEvent): Record<string, boolean> {
+  const fields = object(event.fields);
+  const available: Record<string, boolean> = {};
+  if (/^WEATHER_CACHE_/.test(short(fields.errorCode))) available.route = false;
+  else if (statusCode(event.status) === 200) available.route = true;
+  for (const key of ['currentTemperature', 'currentApparentTemperature']) {
+    if (typeof fields[key] === 'boolean') available[key] = fields[key];
+  }
+  if (event.route === '/api/v1/weather/today' && integer(fields.hourlyCount) !== undefined) {
+    available.hourlyCount = Number(fields.hourlyCount) >= 48;
+  }
+  if (event.route === '/api/v1/weather/weekly') {
+    for (const key of ['weeklyDaysCount', 'weeklyCompleteDaysCount']) {
+      if (integer(fields[key]) !== undefined) available[key] = Number(fields[key]) >= 7;
+    }
+  }
+  return available;
+}
 const labels: Record<string, string> = {
   GRID_OBSERVATION: '기상청 격자 실황', GRID_OBSERVATION_HISTORY: '기상청 격자 실황 이력',
   NATIONAL_SHORT_FORECAST: '기상청 전국 단기예보', POINT_FORECAST: '기상청 지점 단기예보',
@@ -80,6 +100,7 @@ const labels: Record<string, string> = {
   MISSING_DATA: '수집 점검 결측', NOT_CONFIGURED: '인증키 설정 누락', NO_RESPONSE_DATA: '응답 필드 누락',
   UPSTREAM_SERVER_ERROR: '공급원 서버 오류', QUOTA_EXCEEDED: '제공 한도 초과',
   GRID_EXTRA_PROVIDER_40: '관측소 일시 이용 불가 (코드 40)',
+  GRID_EXTRA_EMPTY_DATA: '만조·간조 응답에 자료 없음',
 };
 
 const sourceAliases: Record<string, string> = {
@@ -185,15 +206,8 @@ export function parseCollectionIssue(row: JournalEntry): CollectionIssue | undef
   const items = [short(e.variable || e.metric)].filter(Boolean);
   if (currentMissing) items.push('currentTemperature', 'currentApparentTemperature', 'REH', 'WSD');
   if (name === 'weather_access') {
-    for (const k of ['currentTemperature', 'currentApparentTemperature']) {
-      if (fields[k] === false) items.push(k);
-    }
-    if (e.route === '/api/v1/weather/today' && integer(fields.hourlyCount) !== undefined && Number(fields.hourlyCount) < 48)
-      items.push('hourlyCount');
-    if (e.route === '/api/v1/weather/weekly') {
-      for (const k of ['weeklyDaysCount', 'weeklyCompleteDaysCount']) {
-        if (integer(fields[k]) !== undefined && Number(fields[k]) < 7) items.push(k);
-      }
+    for (const [key, available] of Object.entries(weatherResponseAvailability(e))) {
+      if (!available && key !== 'route') items.push(key);
     }
     if (items.length === 0 && !/^WEATHER_CACHE_/.test(short(fields.errorCode))) return;
   } else if (!auth && !currentMissing && !incompleteNational && !incompleteMid && !missingDaily &&
@@ -357,9 +371,9 @@ export function renderCollectionMail(row: MailRow, to: string): ReminderMail {
       }
     }
     const minimumGrace = Math.min(...entries.map(({ issue }) => collectionGraceHours(issue)));
-    const intro = minimumGrace === 3 ? '실패 후 3시간 이상 실측 조위를 확보하지 못한 항목입니다.' :
-      minimumGrace === 1 ? '수집 주기가 1시간 이하인 자료 중, 실패 후 1시간 이상 갱신되지 않은 항목입니다.' :
-        '재시도가 차단됐거나 대체 자료를 확보하지 못한 수집 항목입니다.';
+    const intro = minimumGrace === 3 ? '실패 후 3시간 이상 앱에 표시할 실측 조위가 없는 항목입니다.' :
+      minimumGrace === 1 ? '실패 후 1시간 이상 지나도 앱에 표시할 자료가 없는 항목입니다.' :
+        '앱 응답에서 누락됐거나 이전 자료로도 표시할 수 없는 항목입니다.';
     lines = [intro,
       ...(minimumGrace < 3 && entries.some(({ issue }) => collectionGraceHours(issue) === 3)
         ? ['실측 조위는 실패 후 3시간이 지나도 자료가 확보되지 않은 경우에 포함합니다.'] : []), '',
@@ -381,6 +395,9 @@ export function initializeCollectionAlertState(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS collection_budget_history (id TEXT PRIMARY KEY, first_at INTEGER NOT NULL,
       last_at INTEGER NOT NULL, issue TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS processed_journal (cursor TEXT PRIMARY KEY, logged_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS collection_response_availability (
+      route TEXT NOT NULL, grid TEXT NOT NULL, logged_at INTEGER NOT NULL, available TEXT NOT NULL,
+      PRIMARY KEY(route,grid));
     CREATE TABLE IF NOT EXISTS collection_mail (id TEXT PRIMARY KEY, kind TEXT NOT NULL,
       payload TEXT NOT NULL, created INTEGER NOT NULL, sent INTEGER);`);
 }
@@ -404,23 +421,39 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
   seedBudgetRows?: JournalEntry[];
 }): void {
   const { rows, missingKeys, evidence = [], now, cursor, budgetFor, forecastGaps, coverageFor, updatedFor, seedBudgetRows } = options;
+  const readResponse = db.prepare('SELECT logged_at,available FROM collection_response_availability WHERE route=? AND grid=?');
+  const saveResponse = db.prepare(`INSERT INTO collection_response_availability VALUES (?,?,?,?)
+    ON CONFLICT(route,grid) DO UPDATE SET logged_at=excluded.logged_at,available=excluded.available
+    WHERE excluded.logged_at>=collection_response_availability.logged_at`);
   const due = (issue: CollectionIssue, bucket: number) => {
     const hours = collectionGraceHours(issue);
     return hours === 0 || now >= bucket + fifteenMinutes + hours * HOUR_MS;
   };
   const unresolvedTideStations = (entry: ReportedIssue): ReportedIssue | undefined => {
     const { issue } = entry;
-    if (!updatedFor || issue.source !== 'KHOA_TIDE_OBS' || !issue.scopes || issue.scopes.length < 2) return entry;
-    const scopes = issue.scopes.filter(scope => updatedFor({ ...issue, scope, scopes: [scope] }) !== true);
-    return scopes.length ? { ...entry, issue: { ...issue, scope: scopes[0], scopes } } : undefined;
+    if (issue.source !== 'KHOA_TIDE_OBS') return entry;
+    const scopes = issue.scopes?.length ? issue.scopes : issue.scope ? [issue.scope] : [];
+    if (!scopes.length) return entry;
+    const included = scopes.filter(scope => !KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS.has(scope));
+    return included.length ? { ...entry, issue: { ...issue, scope: included[0], scopes: included } } : undefined;
   };
-  const reportable = ({issue:x}: ReportedIssue) => {
-    if (hasHourlyCollection(x) && updatedFor) return updatedFor(x) === false;
-    const coverage = coverageFor?.(x);
-    return coverage !== 'recovered' && (coverage === 'missing' || x.event === 'weather_access' ||
-      x.event === 'today_optional_provider_timed_out' &&
-        ['NATIONWIDE_ANALYSIS_AND_RADAR','WARNING','ROAD_ICE','ROAD_CONTROL'].includes(x.source) ||
-      (x.retryBlocked === true || coverage === 'retry_blocked') && x.budgetStatus !== 'continuing');
+  const confirmedGap = (entry: ReportedIssue): ReportedIssue[] => {
+    const { issue } = entry;
+    if (issue.event === 'weather_access') {
+      if (updatedFor?.(issue) === true) return [];
+      const row = readResponse.get(issue.scope, issue.grids[0] ?? '');
+      if (!row || Number(row.logged_at) < issue.at) return [];
+      const available = JSON.parse(String(row.available)) as Record<string, boolean>;
+      if (!issue.items.length) return available.route === false ? [entry] : [];
+      const items = issue.items.filter(item => available[item] === false || available.route === false);
+      return items.length ? [{ ...entry, issue: { ...issue, items } }] : [];
+    }
+    const scopes = issue.scopes?.length ? issue.scopes : issue.scope ? [issue.scope] : [];
+    if (/^KHOA_(?:TIDE_|BUOY_|ROMS)/.test(issue.source) && scopes.length) {
+      const missing = scopes.filter(scope => coverageFor?.({ ...issue, scope, scopes: [scope] }) === 'missing');
+      return missing.length ? [{ ...entry, issue: { ...issue, scope: missing[0], scopes: missing } }] : [];
+    }
+    return coverageFor?.(issue) === 'missing' ? [entry] : [];
   };
   const storeDigestIssue = ({ issue, signals }: ReportedIssue) => {
     const bucket = Math.floor(issue.at / fifteenMinutes) * fifteenMinutes;
@@ -436,6 +469,14 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
   const missing = new Set(missingKeys);
   db.exec('BEGIN IMMEDIATE');
   try {
+    for (const { event, at } of rows) {
+      if (event.event !== 'weather_access') continue;
+      const route = safe(event.route);
+      const available = weatherResponseAvailability(event);
+      if (route && Object.keys(available).length) {
+        saveResponse.run(route, gridName(event.nx, event.ny) ?? '', at, JSON.stringify(available));
+      }
+    }
     // SMTP may have left an older digest pending. Apply the current policy before any retry.
     const pendingMail = db.prepare("SELECT id,payload FROM collection_mail WHERE kind='missing' AND sent IS NULL").all();
     for (const row of pendingMail) {
@@ -448,7 +489,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
           storeDigestIssue(entry);
           return [];
         }
-        return reportable(entry) ? [entry] : [];
+        return confirmedGap(entry);
       });
       if (!entries.length) db.prepare('DELETE FROM collection_mail WHERE id=?').run(row.id);
       else if (JSON.stringify(entries) !== JSON.stringify(payload.entries)) db.prepare('UPDATE collection_mail SET payload=? WHERE id=?')
@@ -456,6 +497,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
     }
     const asIssue = (row: JournalEntry) => {
       const x = parseCollectionIssue(row);
+      if (x?.source === 'KHOA_TIDE_OBS' && KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS.has(x.scope)) return;
       if (x && isBudgetReason(x.reason)) x.budgets = budgetFor?.(row);
       return x;
     };
@@ -501,7 +543,10 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
             .run(JSON.stringify(richer), 'auth:' + x.source + ':' + open.first_at);
         }
       } else {
-        for (const part of splitCurrentResponseIssue(x)) storeDigestIssue({ issue: part, signals: 1 });
+        for (const part of splitCurrentResponseIssue(x)) {
+          const entry = unresolvedTideStations({ issue: part, signals: 1 });
+          if (entry) storeDigestIssue(entry);
+        }
       }
     };
 
@@ -561,7 +606,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
       if (!ready.length) continue;
       const direct = groupDigestSignals(enrichDigestSignals(ready).flatMap(original => {
         const entry = unresolvedTideStations(original);
-        return entry && (!hasHourlyCollection(entry.issue) || updatedFor?.(entry.issue) !== true) ? [entry] : [];
+        return entry ? [entry] : [];
       }));
       for (const {issue:x} of direct) {
         if (!isBudgetReason(x.reason)) continue;
@@ -588,7 +633,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
             ...(other.length ? [{ signals:row.signals, issue:{...x,target,items:other.map(f=>f.item),count:other.length} }] : []),
           ];
         });
-      })).filter(reportable);
+      })).flatMap(confirmedGap);
       const perMail = 100;
       const parts = Math.ceil(entries.length / perMail);
       const ids = entries.map(r => [r.issue.source,r.issue.items,r.issue.target,r.issue.grids,r.issue.scope,r.issue.reason].join('|')).join('\n');
@@ -601,6 +646,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
     db.prepare("INSERT INTO alert_meta VALUES ('journal',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
       .run(JSON.stringify({ cursor, since: rows.at(-1)?.at ?? alertPosition(db)?.since ?? now }));
     db.prepare('DELETE FROM processed_journal WHERE logged_at < ?').run(now-retentionMs);
+    db.prepare('DELETE FROM collection_response_availability WHERE logged_at < ?').run(now-retentionMs);
     db.prepare('DELETE FROM collection_budget_history WHERE last_at < ?').run(now-retentionMs);
     db.prepare('DELETE FROM collection_mail WHERE sent < ?').run(now-retentionMs);
     db.exec('COMMIT');

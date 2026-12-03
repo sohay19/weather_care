@@ -264,17 +264,6 @@ describe('APIHub 실제 응답량 정산과 한도', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it('초기 재시도는 100MB, 정상 운영 재시도는 400MB 상한을 적용한다', async () => {
-    const db = asD1Database(database);
-    await reserveApiHubBudget(db, 'APIHUB_RETRY', 1, 100_000_000, now);
-    const fetcher = vi.fn<typeof fetch>(async () => new Response('ok'));
-    const wrapped = apiHubBudgetedFetch({ db, provider: 'FIXTURE', now, maxBytes: 1000, retry: true, fetcher });
-    await expect(wrapped('https://apihub.kma.go.kr/fixture')).rejects.toThrow('BUDGET_EXHAUSTED');
-    await saveCollectedCache(db, { key: 'NATIONAL_BOOTSTRAP', type: 'NATIONAL_BOOTSTRAP', value: {}, updatedAt: new Date(now.getTime() - 25 * 3_600_000) });
-    await wrapped('https://apihub.kma.go.kr/fixture');
-    expect(fetcher).toHaveBeenCalledOnce();
-  });
-
   it('기온 첫 파일이 504이면 나머지 5개 실황 요청과 예약은 발생하지 않는다', async () => {
     const db = asD1Database(database);
     const fetcher = vi.fn<typeof fetch>(async () => new Response('Gateway timeout', { status: 504 }));

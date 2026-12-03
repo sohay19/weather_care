@@ -108,7 +108,8 @@ export function groupDigestSignals(entries: ReportedIssue[]): ReportedIssue[] {
     // Without a source slot, only correlate simultaneous failures; avoid merging
     // independent unknown rounds in the same 15-minute mail.
     const groupingTarget = x.target || 'unlogged:' + Math.floor(x.at/1000);
-    const key = JSON.stringify([x.source,groupingTarget,x.reason, x.source === 'WEATHER_RESPONSE' ? x.items : []]);
+    const key = JSON.stringify([x.source,groupingTarget,x.reason,
+      x.source === 'WEATHER_RESPONSE' ? [x.scope, x.grids, x.items] : []]);
     const flags = x.phases ?? (x.phase ? [headerPhases.has(x.phase) ? '응답 헤더 대기' : x.phase] : []);
     const scopes = x.scopes ?? (x.scope ? [x.scope] : []);
     const events = x.events ?? [x.unit+'/'+x.event];

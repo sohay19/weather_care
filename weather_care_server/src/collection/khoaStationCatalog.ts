@@ -2,6 +2,9 @@
 // https://www.data.go.kr/data/15146602/fileData.do
 // https://www.data.go.kr/data/15146611/fileData.do
 export type StationPoint = readonly [code: string, latitude: number, longitude: number];
+export const KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS: ReadonlySet<string> = new Set([
+  'DT_0009', 'DT_0019', 'DT_0030', 'DT_0034', 'DT_0038', 'DT_0055', 'DT_0058', 'DT_0901',
+]);
 export const KHOA_TIDE_STATIONS: readonly StationPoint[] = [
   ['IE_0060', 32.12277778, 125.1822222],
   ['IE_0062', 37.423056, 124.738056],

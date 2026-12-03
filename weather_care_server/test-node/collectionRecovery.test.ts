@@ -66,30 +66,24 @@ describe('실황 파일 보존과 누락 보충',()=>{
     expect(calls.every(call=>call.startsWith('202610091420')||call.startsWith('202610091440'))).toBe(true);
   });
 });
-describe('APIHub 보호 예산',()=>{
-  it('다른 항목의 재시도 한도가 찼어도 핵심 실황 예산을 유지한다',async()=>{
+describe('APIHub 재시도 예산',()=>{
+  it('기존 항목별·전체 재시도 한도가 차 있어도 전체 호출 예산 안에서 재시도를 보낸다',async()=>{
     const db=env().DB;
-    await reserveApiHubBudget(db,'APIHUB_RETRY_OTHER',1,15_000_000,now);
+    await reserveApiHubBudget(db,'APIHUB_RETRY_OTHER',1,60_000_000,now);
+    await reserveApiHubBudget(db,'APIHUB_RETRY',1,400_000_000,now);
     const fetcher=vi.fn(async()=>new Response('ok'));
-    await expect(apiHubBudgetedFetch({db,provider:'RADAR',now,maxBytes:1000,retry:true,fetcher})('https://apihub.kma.go.kr/test'))
-      .rejects.toThrow('BUDGET_EXHAUSTED');
+    await apiHubBudgetedFetch({db,provider:'RADAR',now,maxBytes:1000,retry:true,fetcher})('https://apihub.kma.go.kr/test');
     await apiHubBudgetedFetch({db,provider:'GRID_OBSERVATION_10_MINUTES',now,maxBytes:1000,retry:true,fetcher})
       ('https://apihub.kma.go.kr/test?vars=T1H');
-    expect(fetcher).toHaveBeenCalledOnce();
-    expect((await getApiHubUsage(db,now)).responseBytes).toBe(15_000_002);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect((await getApiHubUsage(db,now)).responseBytes).toBe(460_000_004);
   });
-  it('기존 공통 재시도 장부도 합산해 한도를 초기화하지 않고 대기 시각을 반환한다',async()=>{
-    const db=env().DB;await reserveApiHubBudget(db,'APIHUB_RETRY',1,100_000_000,now);
+  it('초회와 재시도는 공통 일일 한도에 함께 계산한다',async()=>{
+    const db=env().DB;await reserveApiHubBudget(db,'APIHUB_RETRY',1,4_500_000_000,now);
     const fetcher=vi.fn();
     const request=apiHubBudgetedFetch({db,provider:'GRID_OBSERVATION_10_MINUTES',now,maxBytes:1000,retry:true,fetcher});
     await expect(request('https://apihub.kma.go.kr/test?vars=T1H')).rejects.toMatchObject({message:'APIHUB_BUDGET_EXHAUSTED',nextRetryAt:expect.any(Number)});
     expect(fetcher).not.toHaveBeenCalled();
-  });
-  it('동시 예약에도 재시도 전체 상한을 원자적으로 적용한다',async()=>{
-    const db=env().DB;await reserveApiHubBudget(db,'APIHUB_RETRY',1,99_000_000,now);
-    const options={retryDailyByteLimit:100_000_000,providerDailyByteLimit:50_000_000};
-    expect((await Promise.all(['CORE','FORECAST'].map(group=>reserveApiHubBudget(db,'APIHUB_RETRY_'+group,1,1_000_000,now,options))))
-      .filter(Boolean)).toHaveLength(1);
   });
 });
 describe('지역별 대기질 재시도',()=>{

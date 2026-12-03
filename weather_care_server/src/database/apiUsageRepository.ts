@@ -12,11 +12,6 @@ export async function reserveApiHubBudget(
   requestCount: number,
   responseBytes: number,
   now = new Date(),
-  options: {
-    providerDailyByteLimit?: number;
-    dailyByteLimit?: number;
-    retryDailyByteLimit?: number;
-  } = {},
 ): Promise<boolean> {
   if (![requestCount, responseBytes].every((value) => Number.isSafeInteger(value) && value >= 0)) {
     throw new RangeError('INVALID_APIHUB_BUDGET_RESERVATION');
@@ -32,20 +27,13 @@ export async function reserveApiHubBudget(
         WHERE usage_date = ? AND provider NOT LIKE 'ITS_%' AND provider NOT LIKE 'DATA_GO_%' AND provider NOT LIKE 'NIFS_%' AND provider NOT LIKE 'HRFCO_%') + ? <= ?
        AND (SELECT COALESCE(SUM(response_bytes), 0) FROM api_usage_daily
         WHERE usage_date = ? AND provider NOT LIKE 'ITS_%' AND provider NOT LIKE 'DATA_GO_%' AND provider NOT LIKE 'NIFS_%' AND provider NOT LIKE 'HRFCO_%') + ? <= ?
-       AND (? IS NULL OR (SELECT COALESCE(SUM(response_bytes), 0) FROM api_usage_daily
-        WHERE usage_date = ? AND provider = ?) + ? <= ?)
-       AND (? IS NULL OR (SELECT COALESCE(SUM(response_bytes), 0) FROM api_usage_daily
-        WHERE usage_date = ? AND (provider = 'APIHUB_RETRY' OR provider GLOB 'APIHUB_RETRY_*')) + ? <= ?)
      ON CONFLICT(usage_date, provider) DO UPDATE SET
        request_count=request_count + excluded.request_count,
        response_bytes=response_bytes + excluded.response_bytes,
        updated_at=excluded.updated_at`,
   ).bind(usageDate, provider, requestCount, responseBytes, now.toISOString(),
     usageDate, requestCount, APIHUB_DAILY_CALL_LIMIT,
-    usageDate, responseBytes, options.dailyByteLimit ?? APIHUB_DAILY_BYTE_LIMIT,
-    options.providerDailyByteLimit ?? null, usageDate, provider, responseBytes,
-    options.providerDailyByteLimit ?? null,
-    options.retryDailyByteLimit ?? null, usageDate, responseBytes, options.retryDailyByteLimit ?? null).run();
+    usageDate, responseBytes, APIHUB_DAILY_BYTE_LIMIT).run();
   return (result.meta.changes ?? 0) > 0;
 }
 

@@ -30,6 +30,30 @@ beforeEach(() => {
 afterEach(() => sqlite.close());
 
 describe('격자 부가자료 수집', () => {
+  it('실측 제외 관측소의 예측을 유지하고 기존 빈 고·저조는 다음 회차에 다시 조회한다', async () => {
+    sqlite.sqlite.prepare('INSERT INTO grid_extra_snapshots VALUES (?,?,?,?,?)')
+      .run('KHOA_TIDE_EXTREME', 'DT_0009', '20261203', '[]', '2026-12-02T15:06:00.000Z');
+    let extremeCalls = 0;
+    const fetcher = vi.fn(async (url: URL) => {
+      const extreme = url.pathname.includes('tideFcstHghLw');
+      const items = extreme && ++extremeCalls === 1 ? [] : [
+        { predcDt: '2026-12-03 09:00:00', predcTdlvVl: 0, extrSe: 1 },
+      ];
+      return Response.json({ response: { body: { items: { item: items }, totalCount: items.length } } });
+    });
+    const input = { db: asD1Database(sqlite), khoaKey: 'test-key',
+      config: { ...emptyConfig, tideStations: ['DT_0009'], forecastStations: ['DT_0009'] },
+      fetcher: fetcher as typeof fetch };
+    await collectGridHourly({ ...input, now: new Date('2026-12-02T16:06:00Z') });
+    await collectGridHourly({ ...input, now: new Date('2026-12-02T17:06:00Z') });
+    await collectGridHourly({ ...input, now: new Date('2026-12-02T18:06:00Z') });
+    expect(extremeCalls).toBe(2);
+    expect(fetcher.mock.calls.some(([url]) => url.pathname.includes('dtRecent'))).toBe(false);
+    expect(fetcher.mock.calls.filter(([url]) => url.pathname.includes('tideFcstTime'))).toHaveLength(1);
+    expect(sqlite.sqlite.prepare("SELECT json_array_length(payload) AS count FROM grid_extra_snapshots WHERE source='KHOA_TIDE_EXTREME'").get())
+      .toEqual({ count: 1 });
+  });
+
   it('정기 하천 수집은 당일 이력을 재사용하고 한국 날짜가 바뀌면 새 자료를 받는다', async () => {
     const fetcher = vi.fn(async (url: URL) => {
       const history = url.pathname.includes('/1H/');

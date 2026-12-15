@@ -30,9 +30,30 @@ beforeEach(() => {
 afterEach(() => sqlite.close());
 
 describe('격자 부가자료 수집', () => {
+  it('제외한 네 관측소는 실측과 두 예측 모두 요청하지 않는다', async () => {
+    const stations = ['DT_0009', 'DT_0019', 'DT_0030', 'DT_0055', 'DT_0091'];
+    const fetcher = vi.fn(async (_url: URL) => Response.json({
+      response: { body: { items: { item: [{ obsrvnDt: '2026-12-03 00:00:00', bscTdlvHgt: 10,
+        predcDt: '2026-12-03 09:00:00', predcTdlvVl: 0, extrSe: 1 }] }, totalCount: 1 } },
+    }));
+    const input = { db: asD1Database(sqlite), khoaKey: 'test-key',
+      config: { ...emptyConfig, tideStations: stations, forecastStations: stations },
+      fetcher: fetcher as typeof fetch };
+    for (const now of [new Date('2026-12-02T14:06:00Z'), new Date('2026-12-02T15:06:00Z')]) {
+      await collectGridHourly({ ...input, now });
+    }
+    const requests = fetcher.mock.calls.map(([url]) => [
+      url.searchParams.get('obsCode'), url.pathname.split('/')[2],
+    ]);
+    expect(requests).toEqual([
+      ['DT_0091', 'dtRecent'], ['DT_0091', 'tideFcstHghLw'], ['DT_0091', 'tideFcstTime'],
+      ['DT_0091', 'dtRecent'], ['DT_0091', 'tideFcstHghLw'], ['DT_0091', 'tideFcstTime'],
+    ]);
+  });
+
   it('실측 제외 관측소의 예측을 유지하고 기존 빈 고·저조는 다음 회차에 다시 조회한다', async () => {
     sqlite.sqlite.prepare('INSERT INTO grid_extra_snapshots VALUES (?,?,?,?,?)')
-      .run('KHOA_TIDE_EXTREME', 'DT_0009', '20261203', '[]', '2026-12-02T15:06:00.000Z');
+      .run('KHOA_TIDE_EXTREME', 'DT_0034', '20261203', '[]', '2026-12-02T15:06:00.000Z');
     let extremeCalls = 0;
     const fetcher = vi.fn(async (url: URL) => {
       const extreme = url.pathname.includes('tideFcstHghLw');
@@ -42,7 +63,7 @@ describe('격자 부가자료 수집', () => {
       return Response.json({ response: { body: { items: { item: items }, totalCount: items.length } } });
     });
     const input = { db: asD1Database(sqlite), khoaKey: 'test-key',
-      config: { ...emptyConfig, tideStations: ['DT_0009'], forecastStations: ['DT_0009'] },
+      config: { ...emptyConfig, tideStations: ['DT_0034'], forecastStations: ['DT_0034'] },
       fetcher: fetcher as typeof fetch };
     await collectGridHourly({ ...input, now: new Date('2026-12-02T16:06:00Z') });
     await collectGridHourly({ ...input, now: new Date('2026-12-02T17:06:00Z') });

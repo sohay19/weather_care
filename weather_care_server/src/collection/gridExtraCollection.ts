@@ -1,5 +1,5 @@
 import { apiHubBudgetedFetch } from '../services/apiHubFetch';
-import { KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS } from './khoaStationCatalog';
+import { KHOA_TIDE_FORECAST_EXCLUDED_STATIONS, KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS } from './khoaStationCatalog';
 import { hrfcoStationCoordinates } from './stationCoordinates';
 import { getGridExtraSnapshot, gridExtraSnapshotExists, reserveGridExtraRequest,
   saveGridExtraSnapshot } from '../database/gridExtraRepository';
@@ -231,7 +231,7 @@ export async function collectGridHourly(input: {
         { obsCode: code, reqDate: date, min: '60' }),
       { name: 'obsvtrNm', observedAt: 'obsrvnDt', waterTempC: 'wtem',
         currentDirectionDeg: 'crdir', currentSpeedCmPerSec: 'crsp' }));
-    for (const code of config.forecastStations) {
+    for (const code of config.forecastStations.filter(code => !KHOA_TIDE_FORECAST_EXCLUDED_STATIONS.has(code))) {
       add('KHOA_TIDE_EXTREME', code, date, async () =>
         normalizeKhoa(await khoa('KHOA_TIDE_EXTREME',
           '/1192136/tideFcstHghLw/GetTideFcstHghLwApiService',

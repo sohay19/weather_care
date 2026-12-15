@@ -301,6 +301,45 @@ describe('collection mail', () => {
     expect(mails[0].text).not.toContain('| A');
     expect(mails[0].messageId).toBe(failed.mock.calls[0][0].messageId);
   });
+
+  it('ignores empty high and low tide results only for the specified stations', async () => {
+    const empty = { event:'grid_extra_collection_failed', source:'KHOA_TIDE_EXTREME', slot:'20261130',
+      reason:'GRID_EXTRA_EMPTY_DATA', failureReason:'UNKNOWN' };
+    const excluded = ['DT_0009','DT_0019','DT_0030','DT_0034','DT_0055'];
+    const rows = [
+      ...excluded.map((targetId, index) => entry(index + 1, { ...empty, targetId })),
+      entry(6, { ...empty, targetId:'DT_0035' }),
+      entry(7, { ...empty, targetId:'DT_0034', reason:'GRID_EXTRA_HTTP_503' }),
+    ];
+    apply(rows, first + 10_000);
+    expect(db.prepare('SELECT COUNT(*) n FROM collection_issue').get()?.n).toBe(2);
+    applyCollectionAlerts(db,{rows:[],now:first+15*60_000,missingKeys:[],cursor:'7',coverageFor:() => 'missing'});
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
+    expect(mails[0].text).toContain('만조·간조 응답에 자료 없음 | 대상 20261130 | DT_0035 |');
+    expect(mails[0].text).toContain('GRID_EXTRA_HTTP_503 | 대상 20261130 | DT_0034 |');
+    expect(mails[0].text).not.toMatch(/DT_0009|DT_0019|DT_0030|DT_0055/);
+  });
+
+  it('filters stored high and low tide issues and unsent digests before delivery', async () => {
+    const issue = parseCollectionIssue(entry(1, {
+      event:'grid_extra_collection_failed',source:'KHOA_TIDE_EXTREME',targetId:'DT_0009',
+      slot:'20261130',reason:'GRID_EXTRA_EMPTY_DATA',
+    }))!;
+    const start = first - 2 * 60_000;
+    const now = start + 15 * 60_000;
+    db.prepare('INSERT INTO collection_issue VALUES (?,?,?,?)').run(start,'stored-tide',JSON.stringify(issue),1);
+    const insert = db.prepare('INSERT INTO collection_mail (id,kind,payload,created) VALUES (?,?,?,?)');
+    for (const [id, scopes] of [['excluded-tide',['DT_0009']],['mixed-tide',['DT_0009','DT_0035']]] as const) {
+      insert.run(id,'missing',JSON.stringify({
+        start,end:now,entries:[{issue:{...issue,scopes},signals:scopes.length}],part:1,parts:1,
+      }),now);
+    }
+    applyCollectionAlerts(db,{rows:[],now,missingKeys:[],cursor:'',coverageFor:() => 'missing'});
+    expect(db.prepare('SELECT COUNT(*) n FROM collection_issue').get()?.n).toBe(0);
+    expect(await deliverCollectionAlerts(db,recipient,send)).toBe(1);
+    expect(mails[0].text).toContain('| DT_0035 |');
+    expect(mails[0].text).not.toContain('DT_0009');
+  });
 });
 
 

@@ -54,6 +54,7 @@ export interface SavedData {
 
 const fifteenMinutes = 15 * 60_000;
 const retentionMs = 14 * 86_400_000;
+const tideExtremeEmptyAlertExclusions = new Set(['DT_0009', 'DT_0019', 'DT_0030', 'DT_0034', 'DT_0055']);
 
 function collectionGraceHours(issue: CollectionIssue): number {
   if (!hasHourlyCollection(issue)) return 0;
@@ -429,12 +430,15 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
     const hours = collectionGraceHours(issue);
     return hours === 0 || now >= bucket + fifteenMinutes + hours * HOUR_MS;
   };
-  const unresolvedTideStations = (entry: ReportedIssue): ReportedIssue | undefined => {
+  const filterTideAlertStations = (entry: ReportedIssue): ReportedIssue | undefined => {
     const { issue } = entry;
-    if (issue.source !== 'KHOA_TIDE_OBS') return entry;
+    const excluded = issue.source === 'KHOA_TIDE_OBS' ? KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS :
+      issue.source === 'KHOA_TIDE_EXTREME' && issue.reason === 'GRID_EXTRA_EMPTY_DATA'
+        ? tideExtremeEmptyAlertExclusions : undefined;
+    if (!excluded) return entry;
     const scopes = issue.scopes?.length ? issue.scopes : issue.scope ? [issue.scope] : [];
-    if (!scopes.length) return entry;
-    const included = scopes.filter(scope => !KHOA_TIDE_OBSERVATION_EXCLUDED_STATIONS.has(scope));
+    const included = scopes.filter(scope => !excluded.has(scope));
+    if (included.length === scopes.length) return entry;
     return included.length ? { ...entry, issue: { ...issue, scope: included[0], scopes: included } } : undefined;
   };
   const confirmedGap = (entry: ReportedIssue): ReportedIssue[] => {
@@ -483,7 +487,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
       const payload = JSON.parse(String(row.payload)) as { start: number; entries: ReportedIssue[] };
       const entries = payload.entries.flatMap(entry => splitCurrentResponseIssue(entry.issue)
         .map(issue => ({ ...entry, issue }))).flatMap(original => {
-        const entry = unresolvedTideStations(original);
+        const entry = filterTideAlertStations(original);
         if (!entry) return [];
         if (!due(entry.issue, payload.start)) {
           storeDigestIssue(entry);
@@ -544,7 +548,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
         }
       } else {
         for (const part of splitCurrentResponseIssue(x)) {
-          const entry = unresolvedTideStations({ issue: part, signals: 1 });
+          const entry = filterTideAlertStations({ issue: part, signals: 1 });
           if (entry) storeDigestIssue(entry);
         }
       }
@@ -605,7 +609,7 @@ export function applyCollectionAlerts(db: DatabaseSync, options: {
       }
       if (!ready.length) continue;
       const direct = groupDigestSignals(enrichDigestSignals(ready).flatMap(original => {
-        const entry = unresolvedTideStations(original);
+        const entry = filterTideAlertStations(original);
         return entry ? [entry] : [];
       }));
       for (const {issue:x} of direct) {

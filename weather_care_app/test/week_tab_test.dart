@@ -1239,7 +1239,7 @@ void main() {
         findsOneWidget);
     expect(find.descendant(of: section, matching: find.text('0.4mm')),
         findsOneWidget);
-    expect(find.descendant(of: section, matching: find.text('강수량 (KIM 국지예보)')),
+    expect(find.descendant(of: section, matching: find.text('강수량')),
         findsOneWidget);
     expect(find.descendant(of: section, matching: find.text('50%')),
         findsOneWidget);

@@ -1394,9 +1394,8 @@ String _weekSnowfallText(WeeklyForecastItem day, {required bool isPast}) {
       ? '강설확률 자료 없음'
       : '강설확률 최고 ${formatWeatherNumber(probability)}%';
   final daily = day.kimSnowDailyAmountMm;
-  final source = day.kimSnowDailySource == 'KMA_KIMG' ? ' · KIM 전구예보' : '';
   return '$probabilityText · 예상 강설량 '
-      '${daily == null ? '자료 없음' : '${formatWeatherNumber(daily)}mm'}$source';
+      '${daily == null ? '자료 없음' : '${formatWeatherNumber(daily)}mm'}';
 }
 
 List<_WeekData> _additionalWeekData(WeeklyForecastItem day,

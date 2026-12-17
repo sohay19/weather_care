@@ -927,7 +927,7 @@ void _showHourlyInfo(BuildContext context) {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-                '기온·바람은 정시 값이에요. 강수와 강설의 양·확률은 정시 눈금 사이의 1시간 구간 가운데에 표시해요. 구간 시간 문구는 따로 쓰지 않으며, 확률은 시간별로 더하지 않아요.\n강설량(mm)은 KIM이 예보한 눈을 녹였을 때의 물 양이에요. 현재 적설량(cm)은 지면에 남은 눈의 깊이이며, 같은 시간 안에서는 마지막 관측값을 표시해요.\n자외선은 자료가 있는 경우에만 표시해요. 자외선지수 0도 실제 값이며, 자료가 없으면 —로 표시해요.'),
+                '기온·바람은 정시 값이에요. 강수와 강설의 양·확률은 정시 눈금 사이의 1시간 구간 가운데에 표시해요. 구간 시간 문구는 따로 쓰지 않으며, 확률은 시간별로 더하지 않아요.\n강설량(mm)은 예보된 눈을 녹였을 때의 물 양이에요. 현재 적설량(cm)은 지면에 남은 눈의 깊이이며, 같은 시간 안에서는 마지막 관측값을 표시해요.\n자외선은 자료가 있는 경우에만 표시해요. 자외선지수 0도 실제 값이며, 자료가 없으면 —로 표시해요.'),
             SizedBox(height: 8),
             Text(
               '가시거리는 현재 관측자료만 제공돼 시간별 예보에는 표시하지 않아요.',
@@ -1035,7 +1035,7 @@ List<HourlyChartSeries> _chartSeries(_HourlyMetric metric,
     _HourlyMetric.precipitation => [
         chart(
             'rain-amount',
-            kimRainOnly ? '강수량 (KIM 국지예보)' : '강수량',
+            '강수량',
             'mm',
             (item) => _hasRainAmount(item, kimRainOnly)
                 ? HourlyChartValue.amount(

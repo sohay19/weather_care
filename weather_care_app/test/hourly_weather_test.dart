@@ -188,16 +188,19 @@ void main() {
   });
 
   testWidgets('일부 강수자료만 있을 때 다른 값을 보충하지 않는다', (tester) async {
-    await _pumpHourly(tester, [
-      {'time': '14', 'precipitationAmount': 2.5},
-      {
-        'time': '15',
-        'precipitationProbability': 80,
-        'snowExpected': true,
-        'snowfallAmount': 3,
-        'snowfallAmountRange': {'unit': 'CM', 'type': 'VALUE', 'min': 3}
-      },
-    ]);
+    await _pumpHourly(
+        tester,
+        [
+          {'time': '14', 'precipitationAmount': 2.5},
+          {
+            'time': '15',
+            'precipitationProbability': 80,
+            'snowExpected': true,
+            'snowfallAmount': 3,
+            'snowfallAmountRange': {'unit': 'CM', 'type': 'VALUE', 'min': 3}
+          },
+        ],
+        now: DateTime.utc(2026, 9, 10, 3));
     await _selectHourly(tester, 'precipitation');
     expect(find.text('2.5mm'), findsOneWidget);
     expect(find.text('80%'), findsOneWidget);
@@ -457,6 +460,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('today-hourly-info')));
     await tester.pumpAndSettle();
     expect(find.textContaining('기온·바람은 정시 값'), findsOneWidget);
+    expect(find.textContaining('강설량(mm)은 예보된 눈'), findsOneWidget);
+    expect(find.textContaining('KIM이 예보한'), findsNothing);
     expect(find.textContaining('양·확률은 정시 눈금 사이의 1시간 구간'), findsOneWidget);
     expect(find.byKey(const ValueKey('today-hourly-visibility-notice')),
         findsOneWidget);

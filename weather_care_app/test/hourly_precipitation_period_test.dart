@@ -334,7 +334,7 @@ void main() {
             .widget<Text>(find.byKey(const ValueKey('main-kim-rain-missing-6')))
             .data,
         '자료 없음');
-    expect(find.text('강수량 (KIM 국지예보)'), findsOneWidget);
+    expect(find.text('강수량'), findsOneWidget);
   });
 
   testWidgets('오늘 00시 기온은 표시해도 어제 23~24시 강수는 오늘에 섞지 않는다', (tester) async {
@@ -382,9 +382,13 @@ void main() {
   });
 
   testWidgets('구간을 모르는 새 응답은 강수 코드값을 mm로 노출하지 않는다', (tester) async {
-    await _pump(tester, [
-      {..._slot(dateInKorea(DateTime.now()), 15), 'precipitationPeriod': null}
-    ]);
+    final now = DateTime.parse('2026-12-31T14:00:00+09:00');
+    await _pump(
+        tester,
+        [
+          {..._slot(dateInKorea(now), 15), 'precipitationPeriod': null}
+        ],
+        now: now);
     expect(
         _series(tester, 'temperature')
             .values
@@ -435,7 +439,7 @@ Map<String, dynamic> _slot(String date, int hour) {
 }
 
 Future<void> _pump(WidgetTester tester, List<Map<String, dynamic>> hourly,
-    {double scale = 1}) async {
+    {double scale = 1, DateTime? now}) async {
   await tester.pumpWidget(MaterialApp(
       theme: ThemeData(splashFactory: NoSplash.splashFactory),
       home: Scaffold(
@@ -444,6 +448,7 @@ Future<void> _pump(WidgetTester tester, List<Map<String, dynamic>> hourly,
         child: SingleChildScrollView(
           child: HourlyForecastSection(
             items: TodayWeatherResponse.fromJson({'hourly': hourly}).hourly,
+            now: now,
           ),
         ),
       ))));

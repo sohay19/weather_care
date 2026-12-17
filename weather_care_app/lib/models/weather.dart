@@ -327,7 +327,6 @@ class WeeklyForecastItem {
   final double? snowfallAmount;
   final Map<DateTime, double> kimSnowHours;
   final double? kimSnowDailyAmountMm;
-  final String? kimSnowDailySource;
   final double? snowProbability;
   final String? snowProbabilitySource;
   final WeeklyAirQualityForecast? airQualityForecast;
@@ -357,7 +356,6 @@ class WeeklyForecastItem {
     this.snowfallAmount,
     this.kimSnowHours = const {},
     this.kimSnowDailyAmountMm,
-    this.kimSnowDailySource,
     this.snowProbability,
     this.snowProbabilitySource,
     this.airQualityForecast,
@@ -428,9 +426,6 @@ class WeeklyForecastItem {
       kimSnowDailyAmountMm:
           (hasSnowMm ? _weeklyNumber(json['snowfallAmount']) : null) ??
               (snow is Map ? _weeklyNumber(snow['dailyAmountMm']) : null),
-      kimSnowDailySource:
-          (hasSnowMm ? _optionalText(json['snowfallAmountSource']) : null) ??
-              (snow is Map ? _optionalText(snow['dailySource']) : null),
       snowProbability:
           json['snowProbabilitySource'] == 'KMA_PRECIPITATION_FORECAST' &&
                   snowProbability != null &&

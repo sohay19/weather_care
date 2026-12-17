@@ -288,7 +288,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('week-calendar-2026-12-20')));
     await tester.pumpAndSettle();
     expect(find.textContaining('예상 강설량 18.7mm'), findsOneWidget);
-    expect(find.textContaining('KIM 전구예보'), findsOneWidget);
+    expect(find.textContaining('KIM 전구예보'), findsNothing);
     expect(find.byKey(const ValueKey('week-hourly-2026-12-20')), findsNothing);
     expect(tester.takeException(), isNull);
   });

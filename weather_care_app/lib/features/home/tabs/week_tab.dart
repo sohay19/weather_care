@@ -940,7 +940,9 @@ class _WeekDayCard extends StatelessWidget {
         ? '실제 관측'
         : day.forecastSource == 'KMA_MID_TERM'
             ? '중기예보'
-            : '단기예보';
+            : day.forecastSource == 'KMA_KIMG'
+                ? '일일예보'
+                : '단기예보';
     final missing = <String>[
       if (weatherLabel == null || day.weatherDataComplete != true) '날씨',
       if (minimumTemperature == null) '최저기온',
@@ -1299,7 +1301,7 @@ class _WeekAmountRow extends StatelessWidget {
 List<InlineSpan> _weekPrecipitationSpans(String text) {
   text = text.replaceAll(' · ', '\n');
   final pattern =
-      RegExp(r'(강수확률 |예상 강수량 |강수 관측 |강설확률 |최심신적설 |예상 강설량 )(.*?)(?= · |\n|$)');
+      RegExp(r'(강수확률 |(?:하루 )?예상 강수량 |강수 관측 |강설확률 |최심신적설 |예상 강설량 )(.*?)(?= · |\n|$)');
   final spans = <InlineSpan>[];
   var end = 0;
   for (final match in pattern.allMatches(text)) {

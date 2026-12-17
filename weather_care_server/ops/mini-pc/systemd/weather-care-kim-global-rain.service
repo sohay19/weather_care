@@ -1,0 +1,21 @@
+[Unit]
+Description=날씨챙겨 공용 전국 KIM 하루 강수량 수집
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=weather-care
+Group=weather-care
+WorkingDirectory=/opt/weather-care/weather_care_server
+EnvironmentFile=/etc/weather-care/weather-care.env
+EnvironmentFile=/etc/weather-care/weather-care-kim-rain.env
+Environment=KIM_GLOBAL_RAIN_DIRECTORY=/var/lib/weather-care/kim-global-rain
+ExecStart=/opt/weather-care/weather_care_server/node_modules/.bin/tsx src/node/collectKimLocalRain.ts --global-rain
+TimeoutStartSec=12min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/weather-care

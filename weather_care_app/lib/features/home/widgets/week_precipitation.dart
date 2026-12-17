@@ -3,13 +3,14 @@ import '../../../models/precipitation.dart';
 import '../../../models/weather.dart';
 import '../../../utils/korea_date.dart';
 
-/// 검증된 관측량 또는 받은 시간대의 예상 누적량만 반환한다.
+/// 검증된 관측량, 하루 예상 강수량 또는 시간대별 예상 누적량을 반환한다.
 PrecipitationAmount? weekPrecipitationAmount(WeeklyForecastItem day) {
   final detail = day.precipitationDetail;
   if (detail == null) return null;
-  if (detail.kind == 'OBSERVATION') {
-    final value = detail.observedAmount;
-    if (value == null) return null;
+  final value = detail.kind == 'OBSERVATION'
+      ? detail.observedAmount
+      : detail.dailyForecastAmount;
+  if (value != null) {
     final millimetres = (value * 1000).round();
     return PrecipitationAmount(millimetres, millimetres);
   }
@@ -57,8 +58,10 @@ String weekPrecipitationCompact(WeeklyForecastItem day,
   final probability =
       known.isEmpty ? null : known.reduce((a, b) => a > b ? a : b);
   if (probability == null && amount == null) return '강수 자료 없음';
+  final amountLabel =
+      detail.dailyForecastAmount == null ? '예상 강수량' : '하루 예상 강수량';
   return '강수확률 ${probability == null ? '자료 없음' : '최고 ${_percent(probability)}%'}'
-      ' · 예상 강수량 ${amount?.label ?? '자료 없음'}';
+      ' · $amountLabel ${amount?.label ?? '자료 없음'}';
 }
 
 /// Independent from weather/PTY: missing PCP or POP must not become zero.
@@ -74,6 +77,10 @@ List<String> weekPrecipitationLines(WeeklyForecastItem day) {
           ? '인근 관측소에서 강수가 관측되지 않았어요.'
           : '인근 관측소 실제 일강수량 ${_millimetres(amount)}',
     ];
+  }
+  final dailyAmount = detail.dailyForecastAmount;
+  if (dailyAmount != null) {
+    return ['0~24시 하루 예상 강수량 ${_millimetres(dailyAmount)}'];
   }
   if (detail.kind == 'EXTENDED') {
     final probability = precipitationProbability(detail.extendedMaxProbability);

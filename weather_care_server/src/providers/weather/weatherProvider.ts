@@ -6,6 +6,8 @@ export interface DailyPrecipitationDetail {
   hours: { forecastAt: string; probability?: number; amountText?: string; precipitationAmountSource?: 'KMA_KIML' }[];
   /** Extended forecasts are not quantitative hourly PCP; never sum their codes. */
   extendedMaxProbability?: number;
+  /** Whole Korean calendar day, in mm. Independent of the hourly slots. */
+  dailyForecastAmount?: number;
   /** Actual daily rainfall at the nearest available KMA station. */
   observedAmount?: number;
 }
@@ -20,7 +22,7 @@ export interface DailyAirQualityForecast {
 
 export interface DailyWeatherForecast {
   date: string;
-  forecastSource?: 'KMA_SHORT_TERM' | 'KMA_MID_TERM' | 'KMA_OBSERVATION';
+  forecastSource?: 'KMA_SHORT_TERM' | 'KMA_MID_TERM' | 'KMA_OBSERVATION' | 'KMA_KIMG';
   issuedAt?: string;
   recordedAt?: string;
   historical?: boolean;

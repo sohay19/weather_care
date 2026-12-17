@@ -16001,3 +16001,8 @@
 ## 2026-12-17 master 푸시 완료
 
 - 인증 갱신 후 master 7a8d28d까지 원격에 반영했다.
+
+## 2026-12-17 iOS 앱과 워치·위젯 버전 일치
+
+- iPhone 앱과 동일하게 Apple Watch 앱, Watch 위젯, iPhone 홈 위젯의 Debug·Profile·Release 버전을 1.2.3(26121701)으로 맞췄다.
+- 네 타깃의 12개 빌드 구성에서 Info.plist로 전달하는 CFBundleShortVersionString 및 CFBundleVersion과 변경 범위를 정적으로 확인했다. Windows 환경에서 Xcode 아카이브는 실행하지 않았다.

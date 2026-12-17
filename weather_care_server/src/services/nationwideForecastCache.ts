@@ -7,10 +7,10 @@ import { mapWithConcurrency } from '../utils/concurrencyLimiter';
 import { providerErrorDiagnostic } from '../observability/providerErrorDiagnostics';
 import { compactIssueToIso, FORECAST_RETRY_MS, HOUR_MS, scheduledPublicationAttempt } from '../collection/sourcePublicationSchedule';
 
-export async function collectNationwideForecast(db: D1Database, key: string, now: Date, kimRain = false): Promise<void> {
+export async function collectNationwideForecast(db: D1Database, key: string, now: Date, kimRain = false, kimSnow = false): Promise<void> {
   if (!key.trim()) throw new Error('KMA APIHub key is not configured');
   if (await db.prepare("SELECT cache_key FROM weather_cache WHERE cache_key='NATIONAL_FORECAST_AUTHORIZATION_BLOCK'").first()) return;
-  const plan = nationwideForecastPlan(now, kimRain);
+  const plan = nationwideForecastPlan(now, kimRain, kimSnow);
   const existing = await db.prepare('SELECT issue_time AS issue,valid_time AS valid,variable FROM nationwide_forecast_fields').all<NationalForecastRequest>();
   const present = new Set(existing.results.map((r) => `${r.issue}:${r.valid}:${r.variable}`));
   const missing = plan.filter((r) => !present.has(`${r.issue}:${r.valid}:${r.variable}`))
@@ -29,14 +29,14 @@ export async function collectNationwideForecast(db: D1Database, key: string, now
   await db.prepare('DELETE FROM nationwide_forecast_fields WHERE valid_time < ?')
     .bind(oldest).run();
   console.log(JSON.stringify({ event: 'national_forecast_collection_completed', plannedFields: plan.length,
-    missingFields: missing.length, kimRain, stopped }));
+    missingFields: missing.length, kimRain, kimSnow, stopped }));
 }
 
-export async function backfillTodayTimelineForecast(db: D1Database, key: string, now: Date, kimRain = false): Promise<void> {
+export async function backfillTodayTimelineForecast(db: D1Database, key: string, now: Date, kimRain = false, kimSnow = false): Promise<void> {
   if (!key.trim() || await db.prepare("SELECT cache_key FROM weather_cache WHERE cache_key='NATIONAL_FORECAST_AUTHORIZATION_BLOCK'").first()) return;
   const current = compactTime(new Date(now.getTime() + 9 * HOUR_MS));
   const date = current.slice(0, 8);
-  const { required, variables } = nationwideForecastFields(kimRain);
+  const { required, variables } = nationwideForecastFields(kimRain, kimSnow);
   const { results } = await db.prepare(`SELECT issue_time AS issue,valid_time AS valid,variable FROM nationwide_forecast_fields
     WHERE valid_time >= ? AND valid_time < ? AND issue_time < valid_time
       AND variable IN (${variables.map(() => '?').join(',')})`)
@@ -67,7 +67,7 @@ export async function backfillTodayTimelineForecast(db: D1Database, key: string,
   }
   const window = new Date(Math.floor(now.getTime() / FORECAST_RETRY_MS) * FORECAST_RETRY_MS);
   const stopped = await collectForecastFields(db, key, now, missing, () => window, true);
-  console.log(JSON.stringify({ event: 'national_forecast_timeline_backfill_completed', date, missingFields: missing.length, kimRain, stopped }));
+  console.log(JSON.stringify({ event: 'national_forecast_timeline_backfill_completed', date, missingFields: missing.length, kimRain, kimSnow, stopped }));
 }
 
 async function collectForecastFields(db: D1Database, key: string, now: Date,

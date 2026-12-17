@@ -2,6 +2,7 @@ import { weatherDatabase } from '../database/weatherDatabase';
 import { formatWeatherNumber } from '../utils/weatherNumber';
 import { readNationwideRegion, readNationwideWeekly, readNationwideVisibility } from '../services/nationwideWeatherCache';
 import { kimRainForLocation, withKimRainTimeline, withKimRainWeek } from '../services/kimLocalRain';
+import { kimSnowForDay, kimSnowForLocation, withKimSnowTimeline } from '../services/kimSnow';
 import { currentSnowFields } from '../services/currentSnowCache';
 import { currentUvFields } from '../services/currentUvCache';
 import { readTodayLivingIndices } from '../services/livingIndices';
@@ -497,6 +498,8 @@ router.get('/today', async (c) => {
       ...sunTimes,
     });
     const kimRain = c.env.KIM_RAIN_REPLACES_PCP ? undefined : await kimRainForLocation(c.env, location, generatedAt);
+    const kimSnow = await kimSnowForLocation(c.env, location, generatedAt);
+    const supportsSnowMm = c.req.query('snowfallUnit') === 'mm';
     const response: TodayWeatherResponse = {
       dataSource: current.dataRole === 'OBSERVATION'
         ? `${forecast.dataSource} · ${currentObservationSourceLabel(current)} · 서버 중앙 수집`
@@ -518,8 +521,8 @@ router.get('/today', async (c) => {
       currentPrecipitation: precipitation,
       currentRoadIce: roadIce,
       currentRoadControl: roadControl,
-      hourly: withKimRainTimeline(responseForecast.hourly, kimRain),
-      timelineHourly: withKimRainTimeline(responseForecast.timelineHourly ?? responseForecast.hourly, kimRain),
+      hourly: withKimSnowTimeline(withKimRainTimeline(responseForecast.hourly, kimRain), kimSnow, supportsSnowMm),
+      timelineHourly: withKimSnowTimeline(withKimRainTimeline(responseForecast.timelineHourly ?? responseForecast.hourly, kimRain), kimSnow, supportsSnowMm),
       recommendations,
       lifestyleMessages: [
         ...(drynessPreparations ? buildDrynessMessages(responseForecast, generatedAt) : []),
@@ -728,52 +731,61 @@ router.get('/weekly', async (c) => {
 
     }));
     const kimRain = c.env.KIM_RAIN_REPLACES_PCP ? undefined : await kimRainForLocation(c.env, nationwideLocation, now);
-    const serializedDays = displayedDays.map((day) => ({
-      date: weekdayLabel(day.date),
-      forecastDate: `${day.date.slice(0, 4)}-${day.date.slice(4, 6)}-${day.date.slice(6, 8)}`,
-      weatherLabel: day.skyCondition,
-      weatherDataComplete: day.weatherDataComplete,
-      observationAvailability: day.observationAvailability,
-      precipitationDetail: withKimRainWeek(day.precipitationDetail, day.date, kimRain),
-      min: formatTemperature(day.minTemperature),
-      max: formatTemperature(day.maxTemperature),
-      minTemperatureSource: day.minTemperatureSource,
-      maxTemperatureSource: day.maxTemperatureSource,
-      averageHumidity: roundOptional(day.averageHumidity),
-      airQualityObservation: day.airQualityObservation,
-      maximumWindSpeed: roundOptional(day.maximumWindSpeed),
-      maximumUvIndex: roundOptional(day.maximumUvIndex),
-      snowProbability: day.snowProbabilitySource === 'KMA_PRECIPITATION_FORECAST'
-        ? roundOptional(day.snowProbability) : undefined,
-      snowProbabilitySource: day.snowProbabilitySource,
-      snowProbabilityIssuedAt: 'snowProbabilityIssuedAt' in day
-        ? day.snowProbabilityIssuedAt : day.issuedAt,
-      snowfallAmount: day.forecastSource !== 'KMA_MID_TERM' && day.snowfallDataAvailable
-        ? roundOptional(day.snowfallAmount)
-        : undefined,
-      airQualityForecast: day.airQualityForecast,
-      forecastSource: day.forecastSource,
-      source: day.forecastSource === 'KMA_OBSERVATION'
-        ? 'OBSERVATION'
-        : day.forecastSource === 'KMA_MID_TERM'
-          ? 'MID_TERM'
-          : 'SHORT_TERM',
-      issuedAt: day.issuedAt,
-      recordedAt: day.recordedAt,
-      historical: day.historical === true,
-      observationStationId: day.observationStationId,
-      observationDistanceKm: day.observationDistanceKm,
-      recommendations: day.forecastSource === 'KMA_OBSERVATION'
-        ? []
-        : recommendationsForDay(
-            day,
-            forecast?.hourly ?? [],
-            settings,
-            expandedPreparations,
-            tieredPreparations,
-            drynessPreparations,
-          ).filter((item) => item.recommended).slice(0, tieredPreparations ? undefined : 3),
-    }));
+    const kimSnow = await kimSnowForLocation(c.env, nationwideLocation, now);
+    const supportsSnowMm = c.req.query('snowfallUnit') === 'mm';
+    const serializedDays = displayedDays.map((day) => {
+      const kimSnowfall = day.forecastSource === 'KMA_OBSERVATION' ? undefined : kimSnowForDay(kimSnow, day.date, now);
+      const millimetres = supportsSnowMm ? kimSnowfall?.dailyAmountMm : undefined;
+      const previousSnowfall = day.forecastSource !== 'KMA_MID_TERM' && day.snowfallDataAvailable && !kimSnowfall
+        ? roundOptional(day.snowfallAmount) : undefined;
+      return {
+        date: weekdayLabel(day.date),
+        forecastDate: `${day.date.slice(0, 4)}-${day.date.slice(4, 6)}-${day.date.slice(6, 8)}`,
+        weatherLabel: day.skyCondition,
+        weatherDataComplete: day.weatherDataComplete,
+        observationAvailability: day.observationAvailability,
+        precipitationDetail: withKimRainWeek(day.precipitationDetail, day.date, kimRain),
+        min: formatTemperature(day.minTemperature),
+        max: formatTemperature(day.maxTemperature),
+        minTemperatureSource: day.minTemperatureSource,
+        maxTemperatureSource: day.maxTemperatureSource,
+        averageHumidity: roundOptional(day.averageHumidity),
+        airQualityObservation: day.airQualityObservation,
+        maximumWindSpeed: roundOptional(day.maximumWindSpeed),
+        maximumUvIndex: roundOptional(day.maximumUvIndex),
+        snowProbability: day.snowProbabilitySource === 'KMA_PRECIPITATION_FORECAST'
+          ? roundOptional(day.snowProbability) : undefined,
+        snowProbabilitySource: day.snowProbabilitySource,
+        snowProbabilityIssuedAt: 'snowProbabilityIssuedAt' in day
+          ? day.snowProbabilityIssuedAt : day.issuedAt,
+        kimSnowfall,
+        snowfallAmount: millimetres ?? previousSnowfall,
+        snowfallAmountUnit: millimetres === undefined ? undefined : 'MM',
+        snowfallAmountSource: millimetres === undefined ? undefined : kimSnowfall?.dailySource,
+        airQualityForecast: day.airQualityForecast,
+        forecastSource: day.forecastSource,
+        source: day.forecastSource === 'KMA_OBSERVATION'
+          ? 'OBSERVATION'
+          : day.forecastSource === 'KMA_MID_TERM'
+            ? 'MID_TERM'
+            : 'SHORT_TERM',
+        issuedAt: day.issuedAt,
+        recordedAt: day.recordedAt,
+        historical: day.historical === true,
+        observationStationId: day.observationStationId,
+        observationDistanceKm: day.observationDistanceKm,
+        recommendations: day.forecastSource === 'KMA_OBSERVATION'
+          ? []
+          : recommendationsForDay(
+              day,
+              forecast?.hourly ?? [],
+              settings,
+              expandedPreparations,
+              tieredPreparations,
+              drynessPreparations,
+            ).filter((item) => item.recommended).slice(0, tieredPreparations ? undefined : 3),
+      };
+    });
     const response = {
       dataSource: weeklyDataSource(forecast, resolvedMidTermDays, observedDays),
       generatedAt: now.toISOString(),

@@ -186,16 +186,16 @@ void main() {
       _hour(11, amount: '1mm 미만', pop: 70),
     ]);
     expect(weekPrecipitationCompact(day, isPast: false),
-        '강수확률 최고 70% · 강수량 2mm 이상 3mm 미만');
+        '강수확률 최고 70% · 예상 강수량 2mm 이상 3mm 미만');
     expect(
       weekPrecipitationCompact(_day([_hour(10, amount: '', pop: 60)]),
           isPast: false),
-      '강수확률 최고 60% · 강수량 자료 없음',
+      '강수확률 최고 60% · 예상 강수량 자료 없음',
     );
     expect(
       weekPrecipitationCompact(_day([_hour(10, amount: '2mm', pop: -1)]),
           isPast: false),
-      '강수확률 자료 없음 · 강수량 2mm',
+      '강수확률 자료 없음 · 예상 강수량 2mm',
     );
     expect(
       weekPrecipitationCompact(_day([_hour(10, amount: '', pop: -1)]),
@@ -205,7 +205,7 @@ void main() {
     expect(
       weekPrecipitationCompact(_day([_hour(10, amount: '강수없음', pop: 0)]),
           isPast: false),
-      '강수확률 최고 0% · 강수량 0mm',
+      '강수확률 최고 0% · 예상 강수량 0mm',
     );
     final extended = WeeklyForecastItem.fromJson({
       'forecastDate': '2026-12-31',
@@ -216,7 +216,7 @@ void main() {
       },
     });
     expect(weekPrecipitationCompact(extended, isPast: false),
-        '강수확률 최고 70% · 강수량 자료 없음');
+        '강수확률 최고 70% · 예상 강수량 자료 없음');
     final unavailable = WeeklyForecastItem.fromJson({
       'forecastDate': '2026-12-31',
     });
@@ -247,18 +247,49 @@ void main() {
       const Offset(0, -700),
     );
     await tester.pump();
-    expect(find.text('강수확률 최고 90%\n강수량 30mm 이상 51mm 미만'), findsOneWidget);
+    expect(find.text('강수확률 최고 90%\n예상 강수량 30mm 이상 51mm 미만'), findsOneWidget);
     final label = tester.widget<Text>(
-      find.text('강수확률 최고 90%\n강수량 30mm 이상 51mm 미만'),
+      find.text('강수확률 최고 90%\n예상 강수량 30mm 이상 51mm 미만'),
     );
     final spans = (label.textSpan! as TextSpan).children!;
     expect(label.style?.fontSize, 12);
     expect((spans[0] as TextSpan).text, '강수확률 ');
     expect(spans[0].style?.fontWeight, isNot(FontWeight.bold));
     expect(spans[1].style?.fontWeight, FontWeight.w700);
-    expect((spans[2] as TextSpan).text, '\n강수량 ');
+    expect((spans[2] as TextSpan).text, '\n예상 강수량 ');
     expect(spans[2].style?.fontWeight, isNot(FontWeight.bold));
     expect(spans[3].style?.fontWeight, FontWeight.w700);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('전구 KIM은 중기 날짜에 하루 강설량으로만 표시한다', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 1500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final day = WeeklyForecastItem.fromJson({
+      'forecastDate': '2026-12-20',
+      'forecastSource': 'KMA_MID_TERM',
+      'weatherLabel': '흐림',
+      'min': 1,
+      'max': 5,
+      'snowfallAmountUnit': 'MM',
+      'snowfallAmountSource': 'KMA_KIMG',
+      'snowfallAmount': 18.7,
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: WeekTab(
+          weekly: WeeklyWeatherResponse(days: [day]),
+          serverFeaturesAvailable: true,
+          onRefresh: () async {},
+          now: () => DateTime.utc(2026, 12, 17),
+        ),
+      ),
+    ));
+    await tester.tap(find.byKey(const ValueKey('week-calendar-2026-12-20')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('예상 강설량 18.7mm'), findsOneWidget);
+    expect(find.textContaining('KIM 전구예보'), findsOneWidget);
+    expect(find.byKey(const ValueKey('week-hourly-2026-12-20')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

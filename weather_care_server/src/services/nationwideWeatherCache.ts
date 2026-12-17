@@ -102,11 +102,12 @@ export async function readNationwideRegion(db: D1Database | undefined, location:
   options?: { includeTodayTimeline?: boolean; rain?: KimRainEnvironment }) {
   location = await resolveSavedLocation(db, location, now);
   const kimRain = options?.rain?.KIM_RAIN_REPLACES_PCP;
+  const kimSnow = options?.rain?.KIM_SNOW_REPLACES_SNO;
   const [forecast, legacy, point, nationwideTimeline, rainHours] = await Promise.all([
-    readNationwideForecast(db, location.nx, location.ny, now, kimRain),
+    readNationwideForecast(db, location.nx, location.ny, now, kimRain, kimSnow),
     getCollectedCache<CollectedRegionBundle>(db, `COLLECTED_REGION_${location.nx}_${location.ny}`),
     readPointForecast(db, location.nx, location.ny, now, kimRain),
-    options?.includeTodayTimeline ? readNationwideTodayTimeline(db, location.nx, location.ny, now, kimRain) : undefined,
+    options?.includeTodayTimeline ? readNationwideTodayTimeline(db, location.nx, location.ny, now, kimRain, kimSnow) : undefined,
     kimRain && options.rain ? kimRainForLocation(options.rain, location, now) : undefined,
   ]);
   // 이전 배포 캐시는 마이그레이션 중에만 사용한다. 새 수집기는 지역별 사본을 만들지 않는다.
@@ -128,7 +129,7 @@ export async function readNationwideRegion(db: D1Database | undefined, location:
   }
   if (!raw) return null;
   if (nationwideTimeline) raw = { ...raw, timelineHourly: completeTodayTimeline(
-    now, nationwideTimeline, raw.timelineHourly ?? raw.hourly, kimRain,
+    now, nationwideTimeline, raw.timelineHourly ?? raw.hourly, kimRain, kimSnow,
   ) };
   if (kimRain) raw = withKimRainForecast(raw, rainHours ?? new Map());
   const environmental = await readCollectedEnvironmentalData(db, location.nx, location.ny,
@@ -139,7 +140,7 @@ export async function readNationwideRegion(db: D1Database | undefined, location:
     updatedAt: raw.current.fetchedAt ?? legacy?.updatedAt ?? now.toISOString() };
 }
 function completeTodayTimeline(now: Date, nationwide: WeatherSnapshot[], preferred: WeatherSnapshot[],
-  kimRain = false): WeatherSnapshot[] {
+  kimRain = false, kimSnow = false): WeatherSnapshot[] {
   const midnight = new Date(now.getTime() + 9 * HOUR_MS).setUTCHours(0, 0, 0, 0) - 9 * HOUR_MS;
   const timeOf = (slot: WeatherSnapshot) => Date.parse(slot.forecastAt ?? slot.observedAt);
   const byHour = new Map(nationwide.map(slot => [timeOf(slot), slot]));
@@ -148,7 +149,7 @@ function completeTodayTimeline(now: Date, nationwide: WeatherSnapshot[], preferr
     const existing = byHour.get(hour);
     const complete = slot.temperature !== undefined && slot.humidity !== undefined && slot.windSpeed !== undefined &&
       slot.skyCondition !== undefined && slot.precipitationType !== undefined && slot.precipitationProbability !== undefined &&
-      (kimRain || slot.precipitationAmountRange !== undefined) && slot.snowfallAmountRange !== undefined;
+      (kimRain || slot.precipitationAmountRange !== undefined) && (kimSnow || slot.snowfallAmountRange !== undefined);
     if (!existing || complete && Date.parse(slot.issuedAt ?? '') >= Date.parse(existing.issuedAt ?? '')) {
       byHour.set(hour, slot);
     }

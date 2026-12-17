@@ -58,7 +58,7 @@ String weekPrecipitationCompact(WeeklyForecastItem day,
       known.isEmpty ? null : known.reduce((a, b) => a > b ? a : b);
   if (probability == null && amount == null) return '강수 자료 없음';
   return '강수확률 ${probability == null ? '자료 없음' : '최고 ${_percent(probability)}%'}'
-      ' · 강수량 ${amount?.label ?? '자료 없음'}';
+      ' · 예상 강수량 ${amount?.label ?? '자료 없음'}';
 }
 
 /// Independent from weather/PTY: missing PCP or POP must not become zero.

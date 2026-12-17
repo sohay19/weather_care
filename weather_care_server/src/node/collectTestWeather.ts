@@ -22,7 +22,8 @@ async function main(): Promise<void> {
     }
     const grids = await loadCollectionTargets(runtime.env);
     await archiveActiveDailyHumidity(weatherDatabase(runtime.env), now, grids);
-    await archiveSnowProbabilityForecasts(weatherDatabase(runtime.env), now, grids, runtime.env.KIM_RAIN_REPLACES_PCP);
+    await archiveSnowProbabilityForecasts(weatherDatabase(runtime.env), now, grids,
+      runtime.env.KIM_RAIN_REPLACES_PCP, runtime.env.KIM_SNOW_REPLACES_SNO);
   } finally {
     runtime.close();
   }

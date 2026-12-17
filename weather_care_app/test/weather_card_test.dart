@@ -9,8 +9,11 @@ void main() {
   testWidgets('Today 자외선 실측의 관측소·시각과 거리를 표시한다', (tester) async {
     final current = CurrentWeather.fromJson({
       'current': {
-        'uvIndex': 0.4, 'uvStatus': 'AVAILABLE', 'uvProvider': 'KMA_APIHUB_UV',
-        'uvStationName': '서울', 'uvObservedAt': '2026-10-15T14:10:00+09:00',
+        'uvIndex': 0.4,
+        'uvStatus': 'AVAILABLE',
+        'uvProvider': 'KMA_APIHUB_UV',
+        'uvStationName': '서울',
+        'uvObservedAt': '2026-10-15T14:10:00+09:00',
         'uvStationDistanceKm': 12.3,
       }
     });
@@ -24,10 +27,16 @@ void main() {
   });
 
   testWidgets('Today 자외선 관측 결측을 예보나 0으로 표현하지 않는다', (tester) async {
-    await _pumpCard(tester, const CurrentWeather(temperature: 20,
-        uvProvider: 'KMA_APIHUB_UV', uvStatus: 'UNAVAILABLE'), showCurrentSummary: false);
+    await _pumpCard(
+        tester,
+        const CurrentWeather(
+            temperature: 20,
+            uvProvider: 'KMA_APIHUB_UV',
+            uvStatus: 'UNAVAILABLE'),
+        showCurrentSummary: false);
     final metric = find.byKey(const ValueKey('weather-metric-자외선'));
-    expect(find.descendant(of: metric, matching: find.text('자료 없음')), findsOneWidget);
+    expect(find.descendant(of: metric, matching: find.text('자료 없음')),
+        findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('weather-metric-detail-자외선')));
     await tester.pumpAndSettle();
     expect(find.textContaining('최근 1시간 이내'), findsOneWidget);
@@ -67,7 +76,8 @@ void main() {
     expect(find.byKey(const ValueKey('weather-metric-대기정체')), findsOneWidget);
     expect(find.text('높음\n참나무'), findsOneWidget);
     expect(find.text('매우 높음'), findsOneWidget);
-    await tester.ensureVisible(find.byKey(const ValueKey('weather-metric-detail-꽃가루')));
+    await tester
+        .ensureVisible(find.byKey(const ValueKey('weather-metric-detail-꽃가루')));
     await tester.tap(find.byKey(const ValueKey('weather-metric-detail-꽃가루')));
     await tester.pumpAndSettle();
     expect(find.textContaining('소나무: 보통'), findsOneWidget);
@@ -105,11 +115,16 @@ void main() {
         findsNothing);
     expect(find.descendant(of: sun, matching: find.byType(IconButton)),
         findsNothing);
-    expect(find.descendant(of: sun, matching: find.byIcon(Icons.wb_sunny_outlined)),
+    expect(
+        find.descendant(
+            of: sun, matching: find.byIcon(Icons.wb_sunny_outlined)),
         findsOneWidget);
-    expect(find.descendant(of: sun, matching: find.byIcon(Icons.wb_twilight_rounded)),
+    expect(
+        find.descendant(
+            of: sun, matching: find.byIcon(Icons.wb_twilight_rounded)),
         findsOneWidget);
-    final content = tester.getRect(find.descendant(of: sun, matching: find.byType(FittedBox)));
+    final content = tester
+        .getRect(find.descendant(of: sun, matching: find.byType(FittedBox)));
     expect(content.center.dx, closeTo(tester.getRect(sun).center.dx, .1));
     expect(tester.getCenter(find.text('일출 6:17')).dy,
         closeTo(tester.getCenter(find.text('일몰 18:28')).dy, .1));
@@ -227,7 +242,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('서울 관측소 · 요청 위치에서 2.4km · 10월 10일 12시 00분 관측'),
         findsOneWidget);
-    expect(find.textContaining('예보 신적설과 달라요'), findsOneWidget);
+    expect(find.textContaining('예보 강설량은 눈을 녹였을 때의 물 양'), findsOneWidget);
   });
 
   testWidgets('현재 적설 결측을 0cm로 바꾸지 않는다', (tester) async {

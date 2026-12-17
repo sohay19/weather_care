@@ -34,9 +34,9 @@ export async function saveNationwideForecastField(db: D1Database, request: Natio
 }
 
 export async function readNationwideForecast(db: D1Database | undefined, nx: number, ny: number, now: Date,
-  kimRain = false): Promise<WeatherForecast | null> {
+  kimRain = false, kimSnow = false): Promise<WeatherForecast | null> {
   if (!db || !Number.isInteger(nx) || !Number.isInteger(ny) || nx < 1 || nx > 149 || ny < 1 || ny > 253) return null;
-  const { variables, required } = nationwideForecastFields(kimRain);
+  const { variables, required } = nationwideForecastFields(kimRain, kimSnow);
   const start = new Date(now.getTime() + 9 * 3_600_000); start.setUTCHours(0, 0, 0, 0);
   const latest = latestBaseDateTimes(now, 1)[0];
   const cutoff = latest.baseDate + latest.baseTime.slice(0, 2);
@@ -107,14 +107,14 @@ export async function readNationwideForecast(db: D1Database | undefined, nx: num
 }
 
 export async function readNationwideTodayTimeline(db: D1Database | undefined, nx: number, ny: number, now: Date,
-  kimRain = false): Promise<WeatherSnapshot[]> {
+  kimRain = false, kimSnow = false): Promise<WeatherSnapshot[]> {
   if (!db || !Number.isInteger(nx) || !Number.isInteger(ny) || nx < 1 || nx > 149 || ny < 1 || ny > 253) return [];
   const start = new Date(now.getTime() + 9 * HOUR_MS); start.setUTCHours(0, 0, 0, 0);
   const end = new Date(start.getTime() + 24 * HOUR_MS);
   const latest = latestBaseDateTimes(now, 1)[0];
   const index = (ny - 1) * 149 + nx - 1;
   const blockCells = Math.min(BLOCK_CELLS, 37_697 - Math.floor(index / BLOCK_CELLS) * BLOCK_CELLS);
-  const { variables, required } = nationwideForecastFields(kimRain);
+  const { variables, required } = nationwideForecastFields(kimRain, kimSnow);
   const results = await db.prepare(`WITH complete AS (
     SELECT issue_time,valid_time FROM nationwide_forecast_fields
     WHERE valid_time BETWEEN ? AND ? AND issue_time <= ? AND issue_time < valid_time
@@ -195,11 +195,11 @@ function item(row: FieldRow, nx: number, ny: number, value: number): KmaForecast
 
 // 현재 이후의 완성된 원본 1시각을 전수 검사한다. 파일 미수집은 공간 결측으로 판정하지 않는다.
 export async function missingLandForecastGrids(db: D1Database, grids: readonly { nx: number; ny: number }[], now: Date,
-  kimRain = false) {
+  kimRain = false, kimSnow = false) {
   const missing = new Set<string>() as Set<string> & { sourceAvailable: boolean };
   missing.sourceAvailable = false;
   const base = latestBaseDateTimes(now, 1)[0];
-  const { required } = nationwideForecastFields(kimRain);
+  const { required } = nationwideForecastFields(kimRain, kimSnow);
   const complete = await db.prepare(`SELECT issue_time AS issue,valid_time AS valid FROM nationwide_forecast_fields
     WHERE valid_time >= ? AND issue_time <= ? AND variable IN (${required.map(() => '?').join(',')})
     GROUP BY issue_time,valid_time HAVING COUNT(DISTINCT variable)=? ORDER BY valid_time,issue_time DESC LIMIT 1`)

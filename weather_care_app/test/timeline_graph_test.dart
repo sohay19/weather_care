@@ -130,15 +130,13 @@ void main() {
   testWidgets('강설은 한 차트에서 양·확률을 구분하고 결측 확률을 만들지 않는다', (tester) async {
     await _pump(tester, now: DateTime.utc(2026, 10, 15, 22), data: [
       {
-        'time': '08',
+        ..._kimSnowSlot(8, 1.2),
         'snowExpected': true,
-        'snowfallAmount': 1.2,
         'precipitationProbability': 70
       },
       {
-        'time': '09',
+        ..._kimSnowSlot(9, 0),
         'snowExpected': false,
-        'snowfallAmount': 0,
         'precipitationProbability': 90
       },
       {'time': '10', 'snowExpected': true},
@@ -146,6 +144,7 @@ void main() {
     ]);
     await _select(tester, 'snowfall');
     expect(_graph(tester, 'snow-amount').series.bars, isFalse);
+    expect(_series(tester, 'snow-amount').values[8]?.lower, 1.2);
     final probability = _series(tester, 'snow-probability');
     expect(probability.bars, isTrue);
     expect(probability.values.sublist(8, 12).map((value) => value?.lower),
@@ -403,31 +402,27 @@ void main() {
     testWidgets('$metric 수치는 선·막대와 시간 눈금을 피해서 표시한다', (tester) async {
       await _pump(tester, scale: 2, now: DateTime.utc(2026, 10, 15, 22), data: [
         {
-          'time': '08',
+          ..._kimSnowSlot(8, 1.5),
           'precipitationAmount': 3,
           'precipitationProbability': 85,
-          'snowfallAmount': 1.5,
           'snowExpected': true
         },
         {
-          'time': '09',
+          ..._kimSnowSlot(9, 0.2),
           'precipitationAmount': 1,
           'precipitationProbability': 3,
-          'snowfallAmount': 0.2,
           'snowExpected': true
         },
         {
-          'time': '10',
+          ..._kimSnowSlot(10, 0),
           'precipitationAmount': 0,
           'precipitationProbability': 0,
-          'snowfallAmount': 0,
           'snowExpected': false
         },
         {
-          'time': '11',
+          ..._kimSnowSlot(11, 1),
           'precipitationAmount': 2,
           'precipitationProbability': 100,
-          'snowfallAmount': 1,
           'snowExpected': true
         },
       ]);
@@ -1179,6 +1174,17 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+}
+
+Map<String, dynamic> _kimSnowSlot(int hour, double amount) {
+  String at(int hour) =>
+      '2026-10-16T${hour.toString().padLeft(2, '0')}:00:00+09:00';
+  return {
+    'time': hour.toString().padLeft(2, '0'),
+    'forecastAt': at(hour + 1),
+    'precipitationPeriod': {'start': at(hour), 'end': at(hour + 1)},
+    'snowfallWaterEquivalentMm': amount,
+  };
 }
 
 List<String> _chipOrder(WidgetTester tester) => tester

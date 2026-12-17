@@ -140,7 +140,12 @@ void main() {
   });
 
   testWidgets('0도·무풍·자외선 0과 명시된 무강수는 구분해 표시한다', (tester) async {
-    await _pumpHourly(tester, [_zero]);
+    await _pumpHourly(
+        tester,
+        [
+          {..._zero, ..._snowHour(14, 0)}
+        ],
+        now: DateTime.utc(2026, 9, 10, 3));
     final row = find.byKey(const ValueKey('today-hourly-14'));
     expect(_series(tester, 'temperature').values[14]?.lower, 0);
     expect(_series(tester, 'apparent').values[14]?.lower, 0);
@@ -150,7 +155,7 @@ void main() {
     expect(find.text('0mm'), findsOneWidget);
     expect(find.textContaining('신적설'), findsNothing);
     await _selectHourly(tester, 'snowfall');
-    expect(find.text('0cm'), findsOneWidget);
+    expect(find.text('0mm'), findsOneWidget);
     expect(_series(tester, 'snow-probability').values[14]?.lower, 0);
     await _selectHourly(tester, 'wind');
     expect(find.text('약한 바람'), findsOneWidget);
@@ -185,7 +190,13 @@ void main() {
   testWidgets('일부 강수자료만 있을 때 다른 값을 보충하지 않는다', (tester) async {
     await _pumpHourly(tester, [
       {'time': '14', 'precipitationAmount': 2.5},
-      {'time': '15', 'precipitationProbability': 80, 'snowExpected': true},
+      {
+        'time': '15',
+        'precipitationProbability': 80,
+        'snowExpected': true,
+        'snowfallAmount': 3,
+        'snowfallAmountRange': {'unit': 'CM', 'type': 'VALUE', 'min': 3}
+      },
     ]);
     await _selectHourly(tester, 'precipitation');
     expect(find.text('2.5mm'), findsOneWidget);
@@ -213,6 +224,7 @@ void main() {
           [
             {
               ..._zero,
+              ..._snowHour(14, 0.42),
               'skyCondition': '빗방울/눈날림',
               'precipitationProbability': 80,
               'precipitationAmountRange': {
@@ -220,28 +232,18 @@ void main() {
                 'min': 0,
                 'max': 1
               },
-              'snowfallAmountRange': {
-                'type': 'LESS_THAN',
-                'min': 0,
-                'max': 0.5,
-                'unit': 'CM'
-              },
             },
             {
-              'time': '15',
+              ..._snowHour(15, 5),
               'precipitationAmountRange': {
                 'type': 'RANGE',
                 'min': 30,
                 'max': 50
               },
-              'snowfallAmountRange': {
-                'type': 'AT_LEAST',
-                'min': 5,
-                'unit': 'CM'
-              },
             },
           ],
-          scale: scale);
+          scale: scale,
+          now: DateTime.utc(2026, 9, 10, 3));
       expect(
           find.byKey(const ValueKey('today-hourly-timeline')), findsOneWidget);
       await _selectHourly(tester, 'precipitation');
@@ -254,8 +256,8 @@ void main() {
       }
       expect(find.textContaining('신적설'), findsNothing);
       await _selectHourly(tester, 'snowfall');
-      expect(find.text('0.5cm 미만'), findsOneWidget);
-      expect(find.text('5cm 이상'), findsOneWidget);
+      expect(find.text('0.4mm'), findsOneWidget);
+      expect(find.text('5mm'), findsOneWidget);
       expect(find.text('1mm'), findsNothing);
       expect(find.text('예상 신적설 0.5cm'), findsNothing);
       expect(find.byKey(const ValueKey('today-hourly-filter-airQuality')),
@@ -479,6 +481,16 @@ const _zero = <String, dynamic>{
   'pm25': 0,
   'skyCondition': '맑음',
 };
+
+Map<String, dynamic> _snowHour(int hour, double amount) {
+  String at(int hour) => '2026-09-10T$hour:00:00+09:00';
+  return {
+    'time': '$hour',
+    'forecastAt': at(hour + 1),
+    'precipitationPeriod': {'start': at(hour), 'end': at(hour + 1)},
+    'snowfallWaterEquivalentMm': amount,
+  };
+}
 
 Future<void> _pumpHourly(WidgetTester tester, List<Map<String, dynamic>> hourly,
     {double scale = 1, DateTime? now, String keyPrefix = 'today'}) async {

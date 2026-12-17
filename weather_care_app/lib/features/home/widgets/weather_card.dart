@@ -233,7 +233,7 @@ class WeatherInfoCard extends StatelessWidget {
           stationDetail:
               snowDepth == null ? null : _snowDepthObservationSource(current),
           interpretation:
-              '관측소의 지면에 쌓인 눈 깊이예요. 표현 단계는 현재 깊이를 쉽게 읽기 위한 앱의 구간이며 대설 특보 기준이 아니에요. 선택한 위치에서 직접 측정한 값은 아니며, 앞으로 새로 쌓일 눈의 예보 신적설과 달라요. 지난 날 최심신적설로도 대신 채우지 않아요.\n\n$_snowDepthRanges',
+              '관측소의 지면에 쌓인 눈 깊이예요. 표현 단계는 현재 깊이를 쉽게 읽기 위한 앱의 구간이며 대설 특보 기준이 아니에요. 관측소 위치에서 측정한 값이며, 예보 강설량은 눈을 녹였을 때의 물 양이에요.\n\n$_snowDepthRanges',
         ),
       _WeatherMetric(
         icon: Icons.wb_twilight_rounded,

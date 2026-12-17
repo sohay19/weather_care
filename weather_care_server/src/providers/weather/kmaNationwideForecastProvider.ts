@@ -6,13 +6,11 @@ import { HOUR_MS } from '../../collection/sourcePublicationSchedule';
 export const NATIONAL_FORECAST_VARIABLES = ['TMP', 'REH', 'WSD', 'VEC', 'SKY', 'PTY', 'POP', 'PCP', 'SNO'] as const;
 // 풍향 파일이 늦거나 미제공이어도 같은 발표의 나머지 예보를 보존한다.
 export const NATIONAL_FORECAST_REQUIRED_VARIABLES = NATIONAL_FORECAST_VARIABLES.filter((variable) => variable !== 'VEC');
-const NATIONAL_FORECAST_KIM_VARIABLES = NATIONAL_FORECAST_VARIABLES.filter((variable) => variable !== 'PCP');
-const NATIONAL_FORECAST_KIM_REQUIRED_VARIABLES = NATIONAL_FORECAST_REQUIRED_VARIABLES.filter((variable) => variable !== 'PCP');
-
-export function nationwideForecastFields(kimRain = false) {
-  return kimRain
-    ? { variables: NATIONAL_FORECAST_KIM_VARIABLES, required: NATIONAL_FORECAST_KIM_REQUIRED_VARIABLES }
-    : { variables: NATIONAL_FORECAST_VARIABLES, required: NATIONAL_FORECAST_REQUIRED_VARIABLES };
+export function nationwideForecastFields(kimRain = false, kimSnow = false) {
+  const available = (variable: NationalForecastVariable) =>
+    !(kimRain && variable === 'PCP') && !(kimSnow && variable === 'SNO');
+  return { variables: NATIONAL_FORECAST_VARIABLES.filter(available),
+    required: NATIONAL_FORECAST_REQUIRED_VARIABLES.filter(available) };
 }
 export type NationalForecastVariable = typeof NATIONAL_FORECAST_VARIABLES[number] | 'TMN' | 'TMX';
 export interface NationalForecastRequest { issue: string; valid: string; variable: NationalForecastVariable }
@@ -31,9 +29,9 @@ export function nationwideForecastSchedule(now: Date) {
   };
 }
 
-export function nationwideForecastPlan(now: Date, kimRain = false): NationalForecastRequest[] {
+export function nationwideForecastPlan(now: Date, kimRain = false, kimSnow = false): NationalForecastRequest[] {
   const {issue, fullIssue, coverageIssue} = nationwideForecastSchedule(now);
-  const { variables } = nationwideForecastFields(kimRain);
+  const { variables } = nationwideForecastFields(kimRain, kimSnow);
   const requests: NationalForecastRequest[] = [];
   const todayStart = compactClock(issue); todayStart.setUTCHours(0, 0, 0, 0);
   for (const [base, nearOnly] of [[issue, true], [fullIssue, false]] as const) {

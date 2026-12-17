@@ -145,6 +145,7 @@ class WeatherService {
     final data = await client.get(
       '/api/v1/weather/today',
       query: {
+        'snowfallUnit': 'mm',
         'nx': '$nx',
         'ny': '$ny',
         'installationId': installationId,
@@ -173,6 +174,7 @@ class WeatherService {
     final data = await client.get(
       '/api/v1/weather/weekly',
       query: {
+        'snowfallUnit': 'mm',
         'nx': '$nx',
         'ny': '$ny',
         'installationId': installationId,

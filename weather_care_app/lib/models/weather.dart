@@ -166,6 +166,7 @@ class HourlyWeatherItem {
   // 단기예보 SNO의 해당 1시간 신적설. 현재 지면의 총 적설이 아니다.
   final double? snowfallAmount;
   final String? snowfallAmountLabel;
+  final double? snowfallWaterEquivalentMm;
   final double? windSpeed;
   final double? windDirection;
   final double? humidity;
@@ -189,6 +190,7 @@ class HourlyWeatherItem {
     required this.snowExpected,
     required this.snowfallAmount,
     this.snowfallAmountLabel,
+    this.snowfallWaterEquivalentMm,
     required this.windSpeed,
     this.windDirection,
     this.humidity,
@@ -211,7 +213,10 @@ class HourlyWeatherItem {
         : '${inKorea.year.toString().padLeft(4, '0')}-'
             '${inKorea.month.toString().padLeft(2, '0')}-'
             '${inKorea.day.toString().padLeft(2, '0')}';
-    final snowfallAmount = _optionalNumber(json['snowfallAmount']);
+    final snowfallRange = json['snowfallAmountRange'];
+    final hasSnowMm = snowfallRange is Map && snowfallRange['unit'] == 'MM';
+    final snowfallAmount =
+        hasSnowMm ? null : _optionalNumber(json['snowfallAmount']);
     final legacySnowProbability = _optionalNumber(json['snowProbability']);
     final explicitSnowExpected = json['snowExpected'];
     return HourlyWeatherItem(
@@ -241,10 +246,11 @@ class HourlyWeatherItem {
                   ? null
                   : false,
       snowfallAmount: snowfallAmount,
-      snowfallAmountLabel: _amountRangeLabel(
-        json['snowfallAmountRange'],
-        'cm',
-      ),
+      snowfallWaterEquivalentMm:
+          (hasSnowMm ? _optionalNumber(json['snowfallAmount']) : null) ??
+              _optionalNumber(json['snowfallWaterEquivalentMm']),
+      snowfallAmountLabel:
+          hasSnowMm ? null : _amountRangeLabel(snowfallRange, 'cm'),
       windSpeed: _optionalNumber(json['windSpeed']),
       windDirection: _optionalNumber(json['windDirection']),
       humidity: _optionalNumber(json['humidity']),
@@ -319,6 +325,9 @@ class WeeklyForecastItem {
   final double? maximumUvIndex;
   // 예보는 신적설, KMA_OBSERVATION은 일 최심신적설. 현재 총 적설이 아니다.
   final double? snowfallAmount;
+  final Map<DateTime, double> kimSnowHours;
+  final double? kimSnowDailyAmountMm;
+  final String? kimSnowDailySource;
   final double? snowProbability;
   final String? snowProbabilitySource;
   final WeeklyAirQualityForecast? airQualityForecast;
@@ -346,6 +355,9 @@ class WeeklyForecastItem {
     this.maximumWindSpeed,
     this.maximumUvIndex,
     this.snowfallAmount,
+    this.kimSnowHours = const {},
+    this.kimSnowDailyAmountMm,
+    this.kimSnowDailySource,
     this.snowProbability,
     this.snowProbabilitySource,
     this.airQualityForecast,
@@ -368,6 +380,18 @@ class WeeklyForecastItem {
       max = null;
     }
     final snowProbability = _weeklyNumber(json['snowProbability']);
+    final snow = json['kimSnowfall'];
+    final hasSnowMm = json['snowfallAmountUnit'] == 'MM';
+    final snowHours = <DateTime, double>{};
+    if (snow is Map && snow['hours'] is List) {
+      for (final hour in (snow['hours'] as List).whereType<Map>()) {
+        final end = DateTime.tryParse(hour['forecastAt']?.toString() ?? '');
+        final amount = _optionalNumber(hour['amountMm']);
+        if (end != null && amount != null && amount >= 0) {
+          snowHours[end.toUtc()] = amount;
+        }
+      }
+    }
     final raw = json['recommendations'];
     final valid = raw is List
         ? raw
@@ -397,9 +421,16 @@ class WeeklyForecastItem {
       averageHumidity: _weeklyNumber(json['averageHumidity']),
       maximumWindSpeed: _weeklyNumber(json['maximumWindSpeed']),
       maximumUvIndex: _weeklyNumber(json['maximumUvIndex']),
-      snowfallAmount: json['forecastSource'] == 'KMA_MID_TERM'
+      snowfallAmount: hasSnowMm || json['forecastSource'] == 'KMA_MID_TERM'
           ? null
           : _weeklyNumber(json['snowfallAmount']),
+      kimSnowHours: snowHours,
+      kimSnowDailyAmountMm:
+          (hasSnowMm ? _weeklyNumber(json['snowfallAmount']) : null) ??
+              (snow is Map ? _weeklyNumber(snow['dailyAmountMm']) : null),
+      kimSnowDailySource:
+          (hasSnowMm ? _optionalText(json['snowfallAmountSource']) : null) ??
+              (snow is Map ? _optionalText(snow['dailySource']) : null),
       snowProbability:
           json['snowProbabilitySource'] == 'KMA_PRECIPITATION_FORECAST' &&
                   snowProbability != null &&

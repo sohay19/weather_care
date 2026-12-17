@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../../models/briefing_time.dart';
+import '../../../models/precipitation.dart';
 import '../../../models/weather.dart';
 import '../../../services/timeline_order_store.dart';
 import '../../../theme/weather_theme.dart';
@@ -26,6 +27,7 @@ class HourlyForecastSection extends StatefulWidget {
   final List<HourlyWeatherItem> items;
   final List<SnowDepthObservation> snowDepthHistory;
   final CurrentWeather? currentSnow;
+  final Map<DateTime, double> kimSnowHours;
   final String? generatedAt;
   final DateTime? receivedAt;
   final DateTime? now;
@@ -44,6 +46,7 @@ class HourlyForecastSection extends StatefulWidget {
     required this.items,
     this.snowDepthHistory = const [],
     this.currentSnow,
+    this.kimSnowHours = const {},
     this.generatedAt,
     this.receivedAt,
     this.now,
@@ -273,6 +276,7 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
     final hourlyByHour = <int, HourlyWeatherItem>{};
     final precipitationByHour = <int, HourlyWeatherItem>{};
     final snowfallByHour = <int, HourlyWeatherItem>{};
+    final snowAmountsByHour = <int, double>{};
     for (final item in widget.items) {
       final hour = int.tryParse(item.time);
       final isToday = item.forecastDate == today ||
@@ -291,6 +295,10 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
           precipitationByHour[startHour] = item;
         }
         snowfallByHour.putIfAbsent(startHour, () => item);
+        final amount = item.snowfallWaterEquivalentMm;
+        if (amount != null && amount.isFinite && amount >= 0) {
+          snowAmountsByHour.putIfAbsent(startHour, () => amount);
+        }
       } else if (period == null &&
           !widget.availableOnly &&
           isToday &&
@@ -305,13 +313,37 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
         snowfallByHour.putIfAbsent(hour, () => item);
       }
     }
+    for (final entry in widget.kimSnowHours.entries) {
+      final start = entry.key.subtract(const Duration(hours: 1));
+      if (dateInKorea(start) != today || start.isBefore(currentTime)) continue;
+      final hour = start.toUtc().add(const Duration(hours: 9)).hour;
+      snowAmountsByHour[hour] = entry.value;
+      snowfallByHour.putIfAbsent(
+          hour,
+          () => HourlyWeatherItem(
+              time: hour.toString().padLeft(2, '0'),
+              forecastDate: today,
+              precipitationPeriod:
+                  PrecipitationPeriod(start: start, end: entry.key),
+              precipitationPeriodProvided: true,
+              temperature: null,
+              precipitationProbability: null,
+              precipitationAmount: null,
+              snowfallWaterEquivalentMm: entry.value,
+              snowExpected: null,
+              snowfallAmount: null,
+              windSpeed: null,
+              skyCondition: null));
+    }
     // 지난 예보는 관측값으로 취급하지 않는다. 진행 중인 시간 구간도
     // 전체가 미래인 구간은 아니므로 실제 적설 관측만 표시한다.
     snowfallByHour.removeWhere((hour, item) {
       final start = item.precipitationPeriod?.start ??
           DateTime.parse(
               '${today}T${hour.toString().padLeft(2, '0')}:00:00+09:00');
-      return start.isBefore(currentTime);
+      if (!start.isBefore(currentTime)) return false;
+      snowAmountsByHour.remove(hour);
+      return true;
     });
     final emptySlots = [
       for (var hour = 0; hour < 24; hour++)
@@ -385,7 +417,8 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
         for (final metric in [_HourlyMetric.values.byName(name)])
           if (!widget.availableOnly ||
               itemsFor(metric).values.any((item) => _hasValue(metric, item)) ||
-              (metric == _HourlyMetric.snowfall && observations.isNotEmpty))
+              (metric == _HourlyMetric.snowfall &&
+                  (observations.isNotEmpty || snowAmountsByHour.isNotEmpty)))
             metric,
     ];
     if (availableMetrics.isEmpty) return const SizedBox.shrink();
@@ -399,7 +432,8 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
       if (widget.availableOnly) {
         if ((item != null && _hasValue(selected, item)) ||
             (selected == _HourlyMetric.snowfall &&
-                observations.containsKey(hour))) {
+                (observations.containsKey(hour) ||
+                    snowAmountsByHour.containsKey(hour)))) {
           selectedItems.add(item ?? emptySlots[hour]);
           selectedHours.add(hour);
         }
@@ -421,6 +455,7 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
         selected, selectedItems, WeatherCareTheme.of(context),
         hours: selectedHours,
         snowObservations: observations,
+        snowAmounts: snowAmountsByHour,
         kimRainOnly: kimRainOnly);
     final missingKimHours = <int>[
       if (kimRainOnly)
@@ -654,9 +689,8 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
                               MediaQuery.textScalerOf(context).scale(1), 1.3),
                       child: HourlyChartAxis(
                           series: series.first,
-                          title: selected == _HourlyMetric.snowfall
-                              ? '눈 깊이'
-                              : null,
+                          title:
+                              selected == _HourlyMetric.snowfall ? '강설량' : null,
                           height: chartHeight,
                           sharedBounds: sharedBounds,
                           topPadding: topPadding,
@@ -801,7 +835,7 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
               Padding(
                   padding: const EdgeInsets.only(top: 10),
                   child: Text(
-                      '지난 시각에는 실제 관측 적설량만, 앞으로 시작하는 구간에는 신적설·강설확률 예보를 표시해요. '
+                      '강설량은 눈을 녹였을 때의 물 기준이고, 현재 적설량은 땅에 쌓인 눈의 깊이예요. '
                       '${observations.isEmpty ? '관측 없는 시각은 비워 두어요.' : '${observations.values.first.stationName ?? '관측소'}의 시간별 마지막 관측값을 사용해요.'}',
                       style: Theme.of(context).textTheme.bodySmall)),
             if (itemsFor(selected).isEmpty &&
@@ -871,9 +905,8 @@ bool _hasValue(_HourlyMetric metric, HourlyWeatherItem item) =>
           item.precipitationAmount != null ||
           item.precipitationAmountLabel != null ||
           item.kimRain,
-      _HourlyMetric.snowfall => item.snowExpected != null ||
-          item.snowfallAmount != null ||
-          item.snowfallAmountLabel != null,
+      _HourlyMetric.snowfall =>
+        item.snowExpected != null || item.snowfallWaterEquivalentMm != null,
       _HourlyMetric.uv => item.uvIndex != null,
       _HourlyMetric.wind => item.windSpeed != null,
       _HourlyMetric.humidity => item.humidity != null,
@@ -894,7 +927,7 @@ void _showHourlyInfo(BuildContext context) {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-                '기온·바람은 정시 값이에요. 강수와 강설의 양·확률은 정시 눈금 사이의 1시간 구간 가운데에 표시해요. 구간 시간 문구는 따로 쓰지 않으며, 확률은 시간별로 더하지 않아요.\n강설의 현재 적설량은 지면에 남은 눈의 실제 관측이에요. 신적설 예보와 다른 색으로 관측 시각에 표시하며, 같은 시간 안에서는 마지막 관측만 사용해요. 미래나 결측은 채우지 않아요.\n자외선은 자료가 있는 경우에만 표시해요. 자외선지수 0도 실제 값이며, 자료가 없으면 —로 표시해요.'),
+                '기온·바람은 정시 값이에요. 강수와 강설의 양·확률은 정시 눈금 사이의 1시간 구간 가운데에 표시해요. 구간 시간 문구는 따로 쓰지 않으며, 확률은 시간별로 더하지 않아요.\n강설량(mm)은 KIM이 예보한 눈을 녹였을 때의 물 양이에요. 현재 적설량(cm)은 지면에 남은 눈의 깊이이며, 같은 시간 안에서는 마지막 관측값을 표시해요.\n자외선은 자료가 있는 경우에만 표시해요. 자외선지수 0도 실제 값이며, 자료가 없으면 —로 표시해요.'),
             SizedBox(height: 8),
             Text(
               '가시거리는 현재 관측자료만 제공돼 시간별 예보에는 표시하지 않아요.',
@@ -953,6 +986,7 @@ List<HourlyChartSeries> _chartSeries(_HourlyMetric metric,
     List<HourlyWeatherItem> items, WeatherCarePalette palette,
     {List<int> hours = const [],
     Map<int, SnowDepthObservation> snowObservations = const {},
+    Map<int, double> snowAmounts = const {},
     bool kimRainOnly = false}) {
   HourlyChartSeries chart(String id, String title, String unit,
           HourlyChartValue? Function(HourlyWeatherItem) value,
@@ -1021,25 +1055,23 @@ List<HourlyChartSeries> _chartSeries(_HourlyMetric metric,
                 : const Color(0xFF8A65B5)),
       ],
     _HourlyMetric.snowfall => [
-        chart(
-            'snow-amount',
-            '신적설',
-            'cm',
-            (item) => HourlyChartValue.amount(
-                item.snowfallAmount, item.snowfallAmountLabel),
-            color: palette.primaryDeep,
-            label: (item) =>
-                item.snowfallAmountLabel ??
-                (item.snowfallAmount == null
-                    ? null
-                    : '${formatWeatherNumber(item.snowfallAmount!)}cm')),
+        HourlyChartSeries(
+          id: 'snow-amount',
+          title: '강설량',
+          unit: 'mm',
+          values: [for (final hour in hours) number(snowAmounts[hour])],
+          intervals: items.any((item) => item.precipitationPeriod != null),
+          color: palette.primaryDeep,
+        ),
         HourlyChartSeries(
             id: 'snow-depth',
             title: '현재 적설량',
-            unit: 'cm',
+            unit: 'mm',
             values: [
               for (final hour in hours)
-                HourlyChartValue.number(snowObservations[hour]?.depthCm)
+                HourlyChartValue.number(snowObservations[hour] == null
+                    ? null
+                    : snowObservations[hour]!.depthCm * 10)
             ],
             labels: [
               for (final hour in hours)

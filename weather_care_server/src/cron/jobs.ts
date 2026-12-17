@@ -97,7 +97,7 @@ export async function runScheduledJobs(
     return;
   }
   if (cron === FORECAST_TIMELINE_BACKFILL_CRON) {
-    await backfillTodayTimelineForecast(weatherDatabase(env), env.KMA_APIHUB_KEY, now, env.KIM_RAIN_REPLACES_PCP);
+    await backfillTodayTimelineForecast(weatherDatabase(env), env.KMA_APIHUB_KEY, now, env.KIM_RAIN_REPLACES_PCP, env.KIM_SNOW_REPLACES_SNO);
     return;
   }
   await Promise.all([

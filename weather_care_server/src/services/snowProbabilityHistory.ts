@@ -6,7 +6,7 @@ import type { NationwideLocation } from '../regions/nationwideLocation';
 
 /** 이미 수집한 예보를 보관한다. 외부 API는 호출하지 않는다. */
 export async function archiveSnowProbabilityForecasts(
-  db: D1Database, now: Date, locations: readonly NationwideLocation[] = [], kimRain = false,
+  db: D1Database, now: Date, locations: readonly NationwideLocation[] = [], kimRain = false, kimSnow = false,
 ): Promise<void> {
   const saved = await db.prepare('SELECT DISTINCT region_id AS regionId FROM weekly_forecast_records')
     .all<{ regionId: string }>();
@@ -19,7 +19,7 @@ export async function archiveSnowProbabilityForecasts(
   for (const [regionId, location] of unique) {
     const [point, nationwide, mid] = await Promise.all([
       readPointForecast(db, location.nx, location.ny, now, kimRain),
-      readNationwideForecast(db, location.nx, location.ny, now, kimRain),
+      readNationwideForecast(db, location.nx, location.ny, now, kimRain, kimSnow),
       readCachedMidTermForecast({ db, location, now }),
     ]);
     const days = new Map(mid.days.map(day => [day.date, day]));

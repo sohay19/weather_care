@@ -45,7 +45,7 @@ export function kimHourlyHundredths(before: number, after: number): number {
 }
 
 export async function buildKimRainRun(pathForLead: (lead: number) => string,
-  available: ReadonlySet<number>): Promise<Buffer | undefined> {
+  available: ReadonlySet<number>, zeroTolerance = 0): Promise<Buffer | undefined> {
   if (![...available].some(lead => available.has(lead - 1))) return;
   // 격자마다 48시간을 연속 배치해 앱 요청은 회차당 한 번만 디스크를 읽는다.
   const result = Buffer.alloc(cells * cellBytes, 0xff);
@@ -57,7 +57,10 @@ export async function buildKimRainRun(pathForLead: (lead: number) => string,
     if (previous && current) {
       for (let cell = 0; cell < cells; cell++) {
         const sourceOffset = 8 + cell * 4;
-        const amount = kimHourlyHundredths(previous.getFloat32(sourceOffset, true), current.getFloat32(sourceOffset, true));
+        const before = previous.getFloat32(sourceOffset, true);
+        const after = current.getFloat32(sourceOffset, true);
+        const amount = kimHourlyHundredths(before >= -zeroTolerance ? Math.max(0, before) : before,
+          after >= -zeroTolerance ? Math.max(0, after) : after);
         output.setUint16(cell * cellBytes + (lead - 1) * 2, amount, true);
       }
     }

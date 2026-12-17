@@ -226,7 +226,7 @@ void main() {
     expect(find.text('준비물 추천 자료 없음'), findsOneWidget);
     expect(find.text('준비물 없음'), findsNothing);
     expect(find.textContaining('강수일 0일'), findsOneWidget);
-    expect(find.textContaining('최고 강수량'), findsOneWidget);
+    expect(find.textContaining('최고 예상 강수량'), findsOneWidget);
     expect(find.text('기온'), findsOneWidget);
     expect(find.textContaining('예상 준비물'), findsNothing);
     expect(find.textContaining('필요한 일수'), findsNothing);

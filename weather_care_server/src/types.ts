@@ -261,6 +261,8 @@ export interface WeatherSnapshot {
   precipitationAmount?: number;
   precipitationAmountRange?: AmountRange;
   precipitationAmountSource?: 'KMA_KIML';
+  snowfallAmountSource?: 'KMA_KIML';
+  snowfallWaterEquivalentMm?: number;
   /** 이전 앱과의 호환을 위한 PTY 기반 파생값 */
   snowProbability?: number;
   snowExpected?: boolean;
@@ -450,6 +452,9 @@ export type ServerEnv = {
   TEST_DATA_ENABLED?: boolean;
   KIM_RAIN_REPLACES_PCP?: boolean;
   KIM_LOCAL_RAIN_HOURS?: (location: NationwideLocation, now: Date) => Promise<KimRainHour[]>;
+  KIM_SNOW_REPLACES_SNO?: boolean;
+  KIM_LOCAL_SNOW_HOURS?: (location: NationwideLocation, now: Date) => Promise<KimRainHour[]>;
+  KIM_GLOBAL_SNOW_DAYS?: (location: NationwideLocation, now: Date) => Promise<Map<number, number>>;
   DB: D1Database;
   /** 외부 API 원본·수집 상태·호출 예산을 저장하는 공용 DB. */
   WEATHER_DB?: D1Database;

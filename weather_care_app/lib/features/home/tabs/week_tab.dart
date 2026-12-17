@@ -768,7 +768,7 @@ class _WeekSummary extends StatelessWidget {
             label: '강수',
             details: [
               ('강수일', summary.precipitation),
-              ('최고 강수량', summary.precipitationAmount),
+              ('최고 예상 강수량', summary.precipitationAmount),
             ],
             dataPhase: dataPhase,
           ),
@@ -1178,7 +1178,7 @@ class _WeekDayCard extends StatelessWidget {
               ],
             ),
           ],
-          if (hourly.isNotEmpty) ...[
+          if (hourly.isNotEmpty || day.kimSnowHours.isNotEmpty) ...[
             const SizedBox(height: 20),
             Divider(
               key: ValueKey('week-hourly-divider-${day.forecastDate}'),
@@ -1191,6 +1191,7 @@ class _WeekDayCard extends StatelessWidget {
               items: hourly,
               snowDepthHistory: snowDepthHistory,
               currentSnow: currentSnow,
+              kimSnowHours: day.kimSnowHours,
               targetDate: day.forecastDate,
               availableOnly: true,
               inline: true,
@@ -1298,7 +1299,7 @@ class _WeekAmountRow extends StatelessWidget {
 List<InlineSpan> _weekPrecipitationSpans(String text) {
   text = text.replaceAll(' · ', '\n');
   final pattern =
-      RegExp(r'(강수확률 |강수량 |강수 관측 |강설확률 |최심신적설 |예상 신적설 )(.*?)(?= · |\n|$)');
+      RegExp(r'(강수확률 |예상 강수량 |강수 관측 |강설확률 |최심신적설 |예상 강설량 )(.*?)(?= · |\n|$)');
   final spans = <InlineSpan>[];
   var end = 0;
   for (final match in pattern.allMatches(text)) {
@@ -1392,9 +1393,10 @@ String _weekSnowfallText(WeeklyForecastItem day, {required bool isPast}) {
   final probabilityText = probability == null
       ? '강설확률 자료 없음'
       : '강설확률 최고 ${formatWeatherNumber(probability)}%';
-  if (day.forecastSource == 'KMA_MID_TERM') return probabilityText;
-  return '$probabilityText · 예상 신적설 '
-      '${amount == null ? '자료 없음' : '${_decimal(amount)}cm'}';
+  final daily = day.kimSnowDailyAmountMm;
+  final source = day.kimSnowDailySource == 'KMA_KIMG' ? ' · KIM 전구예보' : '';
+  return '$probabilityText · 예상 강설량 '
+      '${daily == null ? '자료 없음' : '${formatWeatherNumber(daily)}mm'}$source';
 }
 
 List<_WeekData> _additionalWeekData(WeeklyForecastItem day,
@@ -1605,7 +1607,7 @@ class _UnavailableWeekDayCard extends StatelessWidget {
                         (
                           'snowfall',
                           Icons.ac_unit_rounded,
-                          isPast ? '최심신적설 자료 없음' : '강설확률 자료 없음 · 예상 신적설 자료 없음'
+                          isPast ? '최심신적설 자료 없음' : '강설확률 자료 없음 · 예상 강설량 자료 없음'
                         ),
                       ]) ...[
                         const SizedBox(height: 10),

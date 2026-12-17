@@ -51,7 +51,9 @@ void main() {
         chart.overlays.singleWhere((series) => series.id == 'snow-depth');
     expect(
         depth.values.whereType<HourlyChartValue>().map((value) => value.lower),
-        [2, 1]);
+        [20, 10]);
+    expect(depth.labels[8], '2cm');
+    expect(depth.labels[9], '1cm');
     expect(depth.values[10], isNull);
     expect(depth.values[13], isNull);
     expect(depth.xOffsets[9], closeTo(.25, .001));
@@ -62,7 +64,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Week는 신적설 결측 시각에도 실제 적설 관측을 표시한다', (tester) async {
+  testWidgets('Week는 강설량 결측 시각에도 실제 적설 관측을 표시한다', (tester) async {
     await pumpSnow(tester, [observation(7, 10, 0)], availableOnly: true);
     final chart =
         tester.widget<HourlyValueChart>(find.byType(HourlyValueChart));
@@ -118,9 +120,9 @@ void main() {
           expect(
               depth.values[i]?.lower,
               hour == 11
-                  ? 2
+                  ? 20
                   : hour == 12
-                      ? 3
+                      ? 30
                       : null);
         } else {
           expect(depth.values[i], isNull);
@@ -141,17 +143,40 @@ void main() {
           tester.widget<HourlyValueChart>(find.byType(HourlyValueChart));
       expect(chart.series.values[13]?.lower, time == '13:00:01' ? null : 3);
       expect(chart.overlays.first.values[13]?.lower,
-          time == '12:59:59' ? null : 2);
+          time == '12:59:59' ? null : 20);
     }
   });
 
-  testWidgets('다음 날에는 신적설 예보만 표시하고 오늘 관측을 복사하지 않는다', (tester) async {
+  testWidgets('다음 날에는 강설량 예보만 표시하고 오늘 관측을 복사하지 않는다', (tester) async {
     await pumpSnow(tester, [observation(8, 0, 99)], targetDate: '2026-10-27');
     final chart =
         tester.widget<HourlyValueChart>(find.byType(HourlyValueChart));
     expect(chart.series.values[8]?.lower, 1);
     expect(chart.overlays.first.values.whereType<HourlyChartValue>(), isEmpty);
   });
+
+  for (final inline in [false, true]) {
+    testWidgets('국지 KIM 강설량은 0과 소수를 mm로 표시하고 결측은 비운다: Week $inline',
+        (tester) async {
+      await pumpSnow(tester, [],
+          availableOnly: inline,
+          kimSnowForecast: true,
+          kimSnowHours: {
+            DateTime.parse('2026-10-26T15:00:00+09:00'): 0.42,
+          });
+      final chart =
+          tester.widget<HourlyValueChart>(find.byType(HourlyValueChart));
+      expect(chart.series.unit, 'mm');
+      double? valueAt(int hour) =>
+          chart.series.values[chart.hours.indexOf(hour)]?.lower;
+      expect(valueAt(12), isNull);
+      expect(valueAt(13), 0);
+      expect(valueAt(14), 0.42);
+      expect(find.text('강설량'), findsOneWidget);
+      expect(find.textContaining('신적설'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   for (final scale in [1.0, 2.0]) {
     for (final dark in [false, true]) {
@@ -240,6 +265,8 @@ Future<void> pumpSnow(WidgetTester tester, List<SnowDepthObservation> history,
     bool availableOnly = false,
     DateTime? now,
     String targetDate = '2026-10-26',
+    bool kimSnowForecast = false,
+    Map<DateTime, double> kimSnowHours = const {},
     CurrentWeather? currentSnow}) async {
   tester.view.physicalSize = const Size(320, 900);
   tester.view.devicePixelRatio = 1;
@@ -268,7 +295,19 @@ Future<void> pumpSnow(WidgetTester tester, List<SnowDepthObservation> history,
                     '${targetDate}T${(i + 1).toString().padLeft(2, '0')}:00:00+09:00',
               },
               'snowExpected': true,
-              'snowfallAmount': [1.0, 3.0, 1.0][i >= 12 ? i - 12 : i - 8],
+              if (kimSnowForecast) ...{
+                'snowfallAmountSource': 'KMA_KIML',
+                if (i == 12) 'snowfallAmount': 9,
+                if (i == 13) ...{
+                  'snowfallAmount': 0,
+                  'snowfallAmountRange': {'unit': 'MM', 'type': 'VALUE'},
+                },
+              } else
+                'snowfallWaterEquivalentMm': [
+                  1.0,
+                  3.0,
+                  1.0
+                ][i >= 12 ? i - 12 : i - 8],
               'precipitationProbability': [
                 30,
                 80,
@@ -277,6 +316,7 @@ Future<void> pumpSnow(WidgetTester tester, List<SnowDepthObservation> history,
             })
         ],
         snowDepthHistory: history,
+        kimSnowHours: kimSnowHours,
         currentSnow: currentSnow,
         availableOnly: availableOnly,
         targetDate: targetDate,

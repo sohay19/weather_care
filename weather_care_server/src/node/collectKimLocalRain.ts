@@ -7,6 +7,7 @@ import { mapWithConcurrency } from '../utils/concurrencyLimiter';
 import { buildKimRainRun, isKimRainGrid, kimGridBytes, kimGridQuery, kimIssueTime, KIM_LEADS } from './kimLocalRainFile';
 import { nodeDatabasePath, nodeWeatherDatabasePath } from './runtime';
 import { asD1Database, SqliteD1Database } from './sqliteD1';
+import { buildGlobalSnowRun, globalSnowGridBytes, globalSnowLeads, globalSnowVariables, isGlobalSnowGrid } from './kimGlobalSnowFile';
 
 // 다른 자료에 남겨 둘 공용 API허브 전송 여유를 보존한다.
 const kimBudgetCeiling = 4_000_000_000;
@@ -23,12 +24,12 @@ async function publish(path: string, bytes: Buffer): Promise<void> {
   }
 }
 
-async function collectRun(db: D1Database, key: string, directory: string, issue: string, names: string[]) {
+async function collectRun(db: D1Database, key: string, directory: string, issue: string, names: string[], snow: boolean) {
   const forLead = (lead: number) => `${issue}-${lead}.bin`;
   const available = new Set(leads.filter(lead => names.includes(forLead(lead))));
   const readyName = `${issue}.rain`;
   if (available.size === leads.length && names.includes(readyName)) return false;
-  const fetchGrid = apiHubBudgetedFetch({ db, provider: 'KIM_LOCAL_RAIN_GRID', now: new Date(),
+  const fetchGrid = apiHubBudgetedFetch({ db, provider: snow ? 'KIM_LOCAL_SNOW_GRID' : 'KIM_LOCAL_RAIN_GRID', now: new Date(),
     clock: () => new Date(), sourceVersion: issue, maxBytes: kimGridBytes });
   let attempted = 0;
   let received = 0;
@@ -40,7 +41,7 @@ async function collectRun(db: D1Database, key: string, directory: string, issue:
       console.log(JSON.stringify({ event: 'kim_rain_grid_budget_deferred', issue }));
       return;
     }
-    const query = new URLSearchParams({ group: 'KIML', vars: 'RAIN', tmfc: issue, hf: String(lead),
+    const query = new URLSearchParams({ group: 'KIML', vars: snow ? 'SNOW' : 'RAIN', tmfc: issue, hf: String(lead),
       ...kimGridQuery, dataType: 'BIN', authKey: key });
     attempted++;
     try {
@@ -67,24 +68,61 @@ async function collectRun(db: D1Database, key: string, directory: string, issue:
   if (available.has(KIM_LEADS)) {
     await mapWithConcurrency(leads, 3, download);
     if (received || !names.includes(readyName)) {
-      const rain = await buildKimRainRun(lead => join(directory, forLead(lead)), available);
+      const rain = await buildKimRainRun(lead => join(directory, forLead(lead)), available, snow ? 1e-6 : 0);
       if (rain) await publish(join(directory, readyName), rain);
     }
   }
-  console.log(JSON.stringify({ event: 'kim_rain_grid_collection_completed', issue, attempted, received,
+  console.log(JSON.stringify({ event: snow ? 'kim_snow_grid_collection_completed' : 'kim_rain_grid_collection_completed', issue, attempted, received,
     grids: available.size, stopped }));
   return stopped;
 }
 
+async function collectGlobalSnow(db: D1Database, key: string, directory: string, issue: string, names: string[]) {
+  const available = new Set(names);
+  const ready = `${issue}.global-snow`;
+  const file = (variable: string, lead: number) => `${issue}-${variable}-${lead}.bin`;
+  const required = globalSnowLeads(kimIssueTime(issue)).flatMap(lead => globalSnowVariables.map(variable => ({ lead, variable })));
+  if (available.has(ready) && required.every(({ lead, variable }) => available.has(file(variable, lead)))) return;
+  const fetchGrid = apiHubBudgetedFetch({ db, provider: 'KIM_GLOBAL_SNOW_GRID', now: new Date(),
+    clock: () => new Date(), sourceVersion: issue, maxBytes: globalSnowGridBytes });
+  let attempted = 0;
+  let received = 0;
+  let stopped = false;
+  await mapWithConcurrency(required, 3, async ({ lead, variable }) => {
+    const name = file(variable, lead);
+    if (stopped || available.has(name)) return;
+    const query = new URLSearchParams({ group: 'KIMG', vars: variable, tmfc: issue, hf: String(lead),
+      ...kimGridQuery, dataType: 'BIN', authKey: key });
+    attempted++;
+    try {
+      const response = await fetchGrid(`https://apihub.kma.go.kr/api/typ06/url/nwp_nc_sfc2d_down.php?${query}`,
+        { signal: AbortSignal.timeout(35_000) });
+      if ([401, 403, 429].includes(response.status)) stopped = true;
+      const grid = Buffer.from(await response.arrayBuffer());
+      if (!response.ok || !isGlobalSnowGrid(grid)) return;
+      await publish(join(directory, name), grid);
+      received++;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'APIHUB_BUDGET_EXHAUSTED') stopped = true;
+    }
+  });
+  if (received || !available.has(ready)) {
+    const data = await buildGlobalSnowRun(kimIssueTime(issue), (variable, lead) => join(directory, file(variable, lead)));
+    if (data) await publish(join(directory, ready), data);
+  }
+  console.log(JSON.stringify({ event: 'kim_global_snow_grid_collection_completed', issue, attempted, received, stopped }));
+}
+
 async function collectKimLocalRain(): Promise<void> {
+  const snow = process.argv.includes('--snow');
   const key = process.env.KMA_APIHUB_KEY?.trim();
-  const directory = process.env.KIM_LOCAL_RAIN_DIRECTORY?.trim();
+  const directory = (snow ? process.env.KIM_SNOW_DIRECTORY : process.env.KIM_LOCAL_RAIN_DIRECTORY)?.trim();
   const database = nodeDatabasePath();
   const test = database === resolve('/var/lib/weather-care/weather-care-users-test.sqlite') && !!process.env.TEST_ACCESS_KEY?.trim();
   const operational = database === resolve('/var/lib/weather-care/weather-care-users-production.sqlite') &&
-    process.env.KIM_RAIN_REPLACES_PCP === 'true';
+    (snow ? process.env.KIM_SNOW_REPLACES_SNO === 'true' : process.env.KIM_RAIN_REPLACES_PCP === 'true');
   if (!key || !directory || (!test && !operational)) {
-    throw new Error('KIM_RAIN_CONFIG_REQUIRED');
+    throw new Error(snow ? 'KIM_SNOW_CONFIG_REQUIRED' : 'KIM_RAIN_CONFIG_REQUIRED');
   }
   await mkdir(directory, { recursive: true, mode: 0o750 });
   const names = await readdir(directory);
@@ -93,15 +131,23 @@ async function collectKimLocalRain(): Promise<void> {
   const issueCount = names.some(name => /^\d{10}\.rain$/.test(name)) ? 2 : 3;
   const sqlite = new SqliteD1Database(nodeWeatherDatabasePath());
   try {
+    if (snow) {
+      const longInterval = 12 * KIM_HOUR_MS;
+      const globalIssue = Math.floor((now - 4 * KIM_HOUR_MS) / longInterval) * longInterval;
+      for (let i = 0; i < 2; i++) {
+        const issue = new Date(globalIssue - i * longInterval).toISOString().replace(/[-:T]/g, '').slice(0, 10);
+        await collectGlobalSnow(asD1Database(sqlite), key, directory, issue, names);
+      }
+    }
     for (let i = 0; i < issueCount; i++) {
       const issue = new Date(latest - i * issueInterval).toISOString().replace(/[-:T]/g, '').slice(0, 10);
-      if (await collectRun(asD1Database(sqlite), key, directory, issue, names)) break;
+      if (await collectRun(asD1Database(sqlite), key, directory, issue, names, snow)) break;
     }
   } finally {
     sqlite.close();
   }
   for (const name of names) {
-    const match = /^(\d{10})(?:-\d{1,2}\.bin|\.rain)(?:\.\d+\.tmp)?$/.exec(name);
+    const match = /^(\d{10})(?:-\d{1,2}\.bin|\.rain|\.global-snow|-snow[lc]_acc-\d{1,3}\.bin)(?:\.\d+\.tmp)?$/.exec(name);
     if (match && kimIssueTime(match[1]) <= now - 60 * KIM_HOUR_MS) {
       await rm(join(directory, name), { force: true });
     }

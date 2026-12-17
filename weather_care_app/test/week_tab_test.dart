@@ -731,7 +731,7 @@ void main() {
     });
     await _pump(tester, [day]);
     expect(find.textContaining('강설확률 최고 70.3%'), findsOneWidget);
-    final label = tester.widget<Text>(find.text('강설확률 최고 70.3%'));
+    final label = tester.widget<Text>(find.text('강설확률 최고 70.3%\n예상 강설량 자료 없음'));
     final spans = (label.textSpan! as TextSpan).children!;
     expect((spans[0] as TextSpan).text, '강설확률 ');
     expect(spans[0].style?.fontWeight, isNull);
@@ -787,7 +787,7 @@ void main() {
     expect(day.snowfallAmount, isNull);
     await _pump(tester, [day]);
     expect(find.text('중기예보'), findsOneWidget);
-    expect(find.text('강설확률 자료 없음'), findsOneWidget);
+    expect(find.text('강설확률 자료 없음\n예상 강설량 자료 없음'), findsOneWidget);
     expect(find.textContaining('예상 신적설'), findsNothing);
     expect(find.textContaining('17cm'), findsNothing);
   });
@@ -1028,6 +1028,7 @@ void main() {
       'maximumWindSpeed': 4.2,
       'maximumUvIndex': 7,
       'snowfallAmount': 0,
+      'snowfallAmountUnit': 'MM',
       'airQualityForecast': {'pm10Grade': '보통'},
       'recommendations': [],
     });
@@ -1050,8 +1051,8 @@ void main() {
 
     expect(find.textContaining('습도 쾌적'), findsOneWidget);
     expect(find.textContaining('바람 약간 강한 바람'), findsOneWidget);
-    expect(find.textContaining('예상 신적설 0cm'), findsOneWidget);
-    expect(find.text('강설확률 자료 없음\n예상 신적설 0cm'), findsOneWidget);
+    expect(find.textContaining('예상 강설량 0mm'), findsOneWidget);
+    expect(find.text('강설확률 자료 없음\n예상 강설량 0mm'), findsOneWidget);
     expect(find.textContaining('자외선 높음'), findsOneWidget);
     expect(find.textContaining('대기질 보통'), findsOneWidget);
     expect(find.byKey(const ValueKey('week-2026-09-10-hourly-filter-humidity')),
@@ -1062,11 +1063,12 @@ void main() {
         findsNothing);
   });
 
-  testWidgets('지나간 시간별 신적설은 제외하고 일별 행과 자외선 칩을 표시한다', (tester) async {
+  testWidgets('지나간 시간별 강설량은 제외하고 일별 행과 자외선 칩을 표시한다', (tester) async {
     final day = WeeklyForecastItem.fromJson({
       'forecastDate': '2026-09-10',
       'weatherLabel': '맑음',
       'snowfallAmount': 0,
+      'snowfallAmountUnit': 'MM',
       'maximumUvIndex': 7,
       'recommendations': [],
     });
@@ -1084,14 +1086,15 @@ void main() {
         precipitationProbability: null,
         precipitationAmount: null,
         snowExpected: false,
-        snowfallAmount: 0,
+        snowfallAmount: null,
+        snowfallWaterEquivalentMm: 0,
         windSpeed: null,
         uvIndex: 6,
         skyCondition: '맑음',
       ),
     ]);
 
-    expect(find.textContaining('예상 신적설 0cm'), findsOneWidget);
+    expect(find.textContaining('예상 강설량 0mm'), findsOneWidget);
     expect(find.textContaining('자외선 높음'), findsOneWidget);
     expect(find.byKey(const ValueKey('week-2026-09-10-hourly-filter-snowfall')),
         findsNothing);
@@ -1266,6 +1269,7 @@ void main() {
       'maximumWindSpeed': 4.2,
       'maximumUvIndex': 7,
       'snowfallAmount': 0,
+      'snowfallAmountUnit': 'MM',
       'airQualityForecast': {
         'pm10Grade': '보통',
         'pm25Grade': '낮음',
@@ -1284,7 +1288,7 @@ void main() {
     expect(find.textContaining('최고 27℃'), findsOneWidget);
     expect(find.textContaining('습도 쾌적'), findsOneWidget);
     expect(find.textContaining('바람 약간 강한 바람'), findsOneWidget);
-    expect(find.textContaining('예상 신적설 0cm'), findsOneWidget);
+    expect(find.textContaining('예상 강설량 0mm'), findsOneWidget);
     expect(find.textContaining('자외선 높음'), findsOneWidget);
     expect(find.textContaining('대기질 보통·낮음'), findsOneWidget);
     final humidityChip = tester.widget<ChoiceChip>(

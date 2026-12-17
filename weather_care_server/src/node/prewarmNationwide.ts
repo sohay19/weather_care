@@ -187,7 +187,7 @@ export function inspectOperationalPrewarm(
   required.add(NATIONAL_VISIBILITY_KEY);
   required.add(NATIONAL_DAILY_KEY);
   required.add('NATIONAL_FORECAST_SOURCE');
-  const forecastFields = nationwideForecastFields(runtime.env.KIM_RAIN_REPLACES_PCP).required;
+  const forecastFields = nationwideForecastFields(runtime.env.KIM_RAIN_REPLACES_PCP, runtime.env.KIM_SNOW_REPLACES_SNO).required;
   const completeHours = weather.sqlite.prepare(`SELECT COUNT(*) AS count FROM (
     SELECT valid_time,issue_time FROM nationwide_forecast_fields
     WHERE valid_time >= ? AND json_valid(payload)

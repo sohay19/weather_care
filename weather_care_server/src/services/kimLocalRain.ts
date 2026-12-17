@@ -3,7 +3,7 @@ import type { NationwideLocation } from '../regions/nationwideLocation';
 import type { ServerEnv, WeatherSnapshot } from '../types';
 
 const kimLocalRainSource = 'KMA_KIML' as const;
-export type KimRainEnvironment = Pick<ServerEnv, 'TEST_DATA_ENABLED' | 'KIM_RAIN_REPLACES_PCP' | 'KIM_LOCAL_RAIN_HOURS'>;
+export type KimRainEnvironment = Pick<ServerEnv, 'TEST_DATA_ENABLED' | 'KIM_RAIN_REPLACES_PCP' | 'KIM_LOCAL_RAIN_HOURS' | 'KIM_SNOW_REPLACES_SNO'>;
 export const KIM_HOUR_MS = 3_600_000;
 
 export interface KimRainHour {

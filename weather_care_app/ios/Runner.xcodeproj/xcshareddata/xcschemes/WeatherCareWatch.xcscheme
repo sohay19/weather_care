@@ -55,7 +55,6 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "9E6C208B26A82320430DDAEF"
             BuildableName = "WeatherCareWatch.app"
-            BlueprintName = "WeatherCareWatch"
             ReferencedContainer = "container:Runner.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
@@ -72,7 +71,6 @@
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "9E6C208B26A82320430DDAEF"
             BuildableName = "WeatherCareWatch.app"
-            BlueprintName = "WeatherCareWatch"
             ReferencedContainer = "container:Runner.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>

@@ -1188,7 +1188,7 @@ void main() {
         findsOneWidget);
   });
 
-  testWidgets('Week에만 있는 시간별 강수는 강수 타임라인으로 표시한다', (tester) async {
+  testWidgets('Week 전용 KIM 타임라인은 강수량 결측과 확률을 함께 표시한다', (tester) async {
     await _pump(tester, [
       WeeklyForecastItem.fromJson({
         'forecastDate': '2026-09-12',
@@ -1199,12 +1199,17 @@ void main() {
             {
               'forecastAt': '2026-09-12T02:00:00Z',
               'probability': 30,
-              'amountText': '1mm',
+              'amountText': '0.42mm',
+              'precipitationAmountSource': 'KMA_KIML',
             },
             {
               'forecastAt': '2026-09-12T03:00:00Z',
               'probability': 50,
-              'amountText': '2mm',
+              'precipitationAmountSource': 'KMA_KIML',
+            },
+            {
+              'forecastAt': '2026-09-12T04:00:00Z',
+              'precipitationAmountSource': 'KMA_KIML',
             },
           ],
         },
@@ -1229,6 +1234,20 @@ void main() {
         findsOneWidget);
     expect(find.descendant(of: section, matching: find.text('12시')),
         findsOneWidget);
+    expect(find.descendant(of: section, matching: find.text('0.4mm')),
+        findsOneWidget);
+    expect(find.descendant(of: section, matching: find.text('강수량 (KIM 국지예보)')),
+        findsOneWidget);
+    expect(find.descendant(of: section, matching: find.text('50%')),
+        findsOneWidget);
+    for (final hour in [11, 12]) {
+      expect(
+          tester
+              .widget<Text>(find
+                  .byKey(ValueKey('week-2026-09-12-kim-rain-missing-$hour')))
+              .data,
+          '자료 없음');
+    }
   });
 
   testWidgets('일별 카드가 비어도 해당 날짜 시간 자료가 있으면 표시한다', (tester) async {

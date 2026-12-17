@@ -14,6 +14,7 @@ import { dailyObservationsAtLocations, type NationwideDailySnapshot } from '../p
 import { readCachedMidTermForecast } from './midTermForecastCache';
 import { readCollectedAirForecast } from '../providers/air/airKoreaForecastProvider';
 import { readPointForecast } from './pointForecastCache';
+import { kimRainForLocation, withKimRainForecast, type KimRainEnvironment } from './kimLocalRain';
 import { claimPublicationAttempt, HOUR_MS, scheduledPublicationAttempt } from '../collection/sourcePublicationSchedule';
 import type { WeatherSnapshot } from '../types';
 
@@ -98,13 +99,15 @@ export async function readNationwideVisibility(db: D1Database | undefined, locat
   return legacy?.status === 'AVAILABLE' && usableVisibilityObservation(legacy.value, now) ? legacy.value : undefined;
 }
 export async function readNationwideRegion(db: D1Database | undefined, location: NationwideLocation, now: Date,
-  options?: { includeTodayTimeline: boolean }) {
+  options?: { includeTodayTimeline?: boolean; rain?: KimRainEnvironment }) {
   location = await resolveSavedLocation(db, location, now);
-  const [forecast, legacy, point, nationwideTimeline] = await Promise.all([
-    readNationwideForecast(db, location.nx, location.ny, now),
+  const kimRain = options?.rain?.KIM_RAIN_REPLACES_PCP;
+  const [forecast, legacy, point, nationwideTimeline, rainHours] = await Promise.all([
+    readNationwideForecast(db, location.nx, location.ny, now, kimRain),
     getCollectedCache<CollectedRegionBundle>(db, `COLLECTED_REGION_${location.nx}_${location.ny}`),
-    readPointForecast(db, location.nx, location.ny, now),
-    options?.includeTodayTimeline ? readNationwideTodayTimeline(db, location.nx, location.ny, now) : undefined,
+    readPointForecast(db, location.nx, location.ny, now, kimRain),
+    options?.includeTodayTimeline ? readNationwideTodayTimeline(db, location.nx, location.ny, now, kimRain) : undefined,
+    kimRain && options.rain ? kimRainForLocation(options.rain, location, now) : undefined,
   ]);
   // 이전 배포 캐시는 마이그레이션 중에만 사용한다. 새 수집기는 지역별 사본을 만들지 않는다.
   const legacyForecast = legacy?.status === 'AVAILABLE' && cacheRecordIsFresh(legacy, 6 * HOUR_MS, now)
@@ -125,8 +128,9 @@ export async function readNationwideRegion(db: D1Database | undefined, location:
   }
   if (!raw) return null;
   if (nationwideTimeline) raw = { ...raw, timelineHourly: completeTodayTimeline(
-    now, nationwideTimeline, raw.timelineHourly ?? raw.hourly,
+    now, nationwideTimeline, raw.timelineHourly ?? raw.hourly, kimRain,
   ) };
+  if (kimRain) raw = withKimRainForecast(raw, rainHours ?? new Map());
   const environmental = await readCollectedEnvironmentalData(db, location.nx, location.ny,
     legacy?.value.environmental ?? emptyEnvironmentalData(), now, coordinatesForLocation(location), location);
   const visibility = await readNationwideVisibility(db, location, now);
@@ -134,7 +138,8 @@ export async function readNationwideRegion(db: D1Database | undefined, location:
     native: !!point || !!forecast || !legacy, status: 'AVAILABLE' as const,
     updatedAt: raw.current.fetchedAt ?? legacy?.updatedAt ?? now.toISOString() };
 }
-function completeTodayTimeline(now: Date, nationwide: WeatherSnapshot[], preferred: WeatherSnapshot[]): WeatherSnapshot[] {
+function completeTodayTimeline(now: Date, nationwide: WeatherSnapshot[], preferred: WeatherSnapshot[],
+  kimRain = false): WeatherSnapshot[] {
   const midnight = new Date(now.getTime() + 9 * HOUR_MS).setUTCHours(0, 0, 0, 0) - 9 * HOUR_MS;
   const timeOf = (slot: WeatherSnapshot) => Date.parse(slot.forecastAt ?? slot.observedAt);
   const byHour = new Map(nationwide.map(slot => [timeOf(slot), slot]));
@@ -143,7 +148,7 @@ function completeTodayTimeline(now: Date, nationwide: WeatherSnapshot[], preferr
     const existing = byHour.get(hour);
     const complete = slot.temperature !== undefined && slot.humidity !== undefined && slot.windSpeed !== undefined &&
       slot.skyCondition !== undefined && slot.precipitationType !== undefined && slot.precipitationProbability !== undefined &&
-      slot.precipitationAmountRange !== undefined && slot.snowfallAmountRange !== undefined;
+      (kimRain || slot.precipitationAmountRange !== undefined) && slot.snowfallAmountRange !== undefined;
     if (!existing || complete && Date.parse(slot.issuedAt ?? '') >= Date.parse(existing.issuedAt ?? '')) {
       byHour.set(hour, slot);
     }
@@ -162,10 +167,11 @@ function completeTodayTimeline(now: Date, nationwide: WeatherSnapshot[], preferr
   return slots;
 }
 
-export async function readNationwideWeekly(db: D1Database | undefined, location: NationwideLocation, now: Date) {
+export async function readNationwideWeekly(db: D1Database | undefined, location: NationwideLocation, now: Date,
+  rain?: KimRainEnvironment) {
   location = await resolveSavedLocation(db, location, now);
   const [region, legacy, daily, mid] = await Promise.all([
-    readNationwideRegion(db, location, now), getCollectedCache<CollectedWeeklyBundle>(db, collectedCacheKey.weekly(location.nx, location.ny)),
+    readNationwideRegion(db, location, now, { rain }), getCollectedCache<CollectedWeeklyBundle>(db, collectedCacheKey.weekly(location.nx, location.ny)),
     getCollectedCache<NationwideDailySnapshot>(db, NATIONAL_DAILY_KEY), readCachedMidTermForecast({ db, location, now }),
   ]);
   if (!region && !legacy && mid.days.length === 0) return null;
@@ -177,7 +183,8 @@ export async function readNationwideWeekly(db: D1Database | undefined, location:
   const fallbackAir = cacheRecordIsFresh(legacy, 24 * HOUR_MS, now) ? legacy?.value.airQuality ?? [] : [];
   const airQuality = await readCollectedAirForecast(db, location.nx, location.ny, fallbackAir, now, location.adminCode, location.regionName);
   const legacyForecast = cacheRecordIsFresh(legacy, 6 * HOUR_MS, now) ? legacy?.value.forecast : undefined;
-  const value: CollectedWeeklyBundle = { forecast: region?.native ? region.value.forecast : legacyForecast ?? region?.value.forecast,
+  const value: CollectedWeeklyBundle = { forecast: region?.native || rain?.KIM_RAIN_REPLACES_PCP
+    ? region?.value.forecast : legacyForecast ?? region?.value.forecast,
     midTermDays: mid.days.length ? mid.days : legacy?.value.midTermDays ?? [], observedDays,
     uv: region?.value.environmental.uv, airQuality, collectedAt: now.toISOString(),
     midTermTaRegId: mid.region.temperatureRegionId, midTermLandRegId: mid.region.landRegionId };

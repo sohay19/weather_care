@@ -1,6 +1,6 @@
 import { weatherDatabase } from '../database/weatherDatabase';
 import { NATIONAL_UV_KEY, NATIONAL_VISIBILITY_KEY, NATIONAL_DAILY_KEY } from '../services/nationwideWeatherCache';
-import { NATIONAL_FORECAST_REQUIRED_VARIABLES } from '../providers/weather/kmaNationwideForecastProvider';
+import { nationwideForecastFields } from '../providers/weather/kmaNationwideForecastProvider';
 import { currentGridObservationIsUsable, isValidGridObservationSnapshot } from '../database/gridObservationRepository';
 import { gridObservationKoreanIso, latestGridObservationTime, observationsFromGridSnapshot, type GridObservationSnapshot } from '../providers/weather/kmaGridObservationProvider';
 import type { UltraShortObservation } from '../providers/weather/kmaUltraShortObservationProvider';
@@ -187,16 +187,17 @@ export function inspectOperationalPrewarm(
   required.add(NATIONAL_VISIBILITY_KEY);
   required.add(NATIONAL_DAILY_KEY);
   required.add('NATIONAL_FORECAST_SOURCE');
+  const forecastFields = nationwideForecastFields(runtime.env.KIM_RAIN_REPLACES_PCP).required;
   const completeHours = weather.sqlite.prepare(`SELECT COUNT(*) AS count FROM (
     SELECT valid_time,issue_time FROM nationwide_forecast_fields
     WHERE valid_time >= ? AND json_valid(payload)
     AND json_extract(payload,'$.encoding')='F64LE_GZIP_BLOCK512'
     AND json_extract(payload,'$.width')=149 AND json_extract(payload,'$.height')=253
     AND json_array_length(payload,'$.blocks')=74
-    AND variable IN (${NATIONAL_FORECAST_REQUIRED_VARIABLES.map(() => '?').join(',')})
+    AND variable IN (${forecastFields.map(() => '?').join(',')})
     GROUP BY valid_time,issue_time HAVING COUNT(DISTINCT variable)=?)`).get(
       new Date(now.getTime() + 9 * 3_600_000).toISOString().replace(/[-:T]/g, '').slice(0, 10),
-      ...NATIONAL_FORECAST_REQUIRED_VARIABLES, NATIONAL_FORECAST_REQUIRED_VARIABLES.length,
+      ...forecastFields, forecastFields.length,
     ) as { count: number };
   if (completeHours.count >= 24) available.add('NATIONAL_FORECAST_SOURCE');
   if (!hasNativeSnapshot) required.add('GRID_OBSERVATION_SNAPSHOT');

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the shared KIM local rainfall guidance hourly
+
+[Timer]
+OnCalendar=*-*-* *:35:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

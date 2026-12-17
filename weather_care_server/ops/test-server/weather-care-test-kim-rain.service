@@ -1,0 +1,19 @@
+[Unit]
+Description=Collect KIM local rain guidance for the weather-care trial
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=weather-care
+WorkingDirectory=/opt/weather-care/weather_care_test_server
+EnvironmentFile=/etc/weather-care/weather-care.env
+EnvironmentFile=/etc/weather-care/weather-care-test.env
+Environment=KIM_LOCAL_RAIN_DIRECTORY=/var/lib/weather-care/test-kim-local-rain
+ExecStart=/opt/weather-care/weather_care_test_server/node_modules/.bin/tsx src/node/collectKimLocalRain.ts
+TimeoutStartSec=8min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/weather-care

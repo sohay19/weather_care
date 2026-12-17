@@ -13,11 +13,12 @@ import weatherRouter from '../src/api/weather';
 import { FORECAST_TIMELINE_BACKFILL_CRON, runScheduledJobs } from '../src/cron/jobs';
 import { saveGridObservationSnapshot } from '../src/database/gridObservationRepository';
 import { observationSnapshot } from './gridObservationFixture';
-import { collectNationwideForecast } from '../src/services/nationwideForecastCache';
+import { backfillTodayTimelineForecast, collectNationwideForecast } from '../src/services/nationwideForecastCache';
 import { apiHubBudgetedFetch } from '../src/services/apiHubFetch';
 import { getApiHubUsage, reserveApiHubBudget } from '../src/database/apiUsageRepository';
 import { KmaGridObservationProvider } from '../src/providers/weather/kmaGridObservationProvider';
 import { nodeServerEnv } from '../src/node/runtime';
+import { precipitationNotice } from '../src/notification/precipitationNotice';
 
 let database: SqliteD1Database;
 const now = new Date('2026-10-04T09:15:00+09:00');
@@ -33,6 +34,42 @@ async function seedHour(valid = '2026100409', issue = '2026100408') {
   }
 }
 describe('전국 GPS 데이터 계약', () => {
+  it('KIM 전환 시 공용 예보와 알림에 KIM 강수량을 사용하고 PCP가 없는 시간도 보존한다', async () => {
+    await seedHour('2026100409');
+    await seedHour('2026100410');
+    await seedHour('2026100411');
+    database.sqlite.prepare("DELETE FROM nationwide_forecast_fields WHERE valid_time='2026100410' AND variable='PCP'").run();
+    const cutoverTime = new Date('2026-10-04T08:50:00+09:00');
+    const end = Date.parse('2026-10-04T10:00:00+09:00');
+    const rain = { KIM_RAIN_REPLACES_PCP: true, KIM_LOCAL_RAIN_HOURS: async () => [
+      { issuedAt: Date.parse('2026-10-04T03:00:00+09:00'), end, amount: 0.7 },
+    ] };
+    const db = asD1Database(database);
+    const region = await readNationwideRegion(db, { nx: 1, ny: 1 }, cutoverTime, { rain, includeTodayTimeline: true });
+    const forecast = region!.value.forecast;
+    const find = (hour: string) => forecast.hourly.find(item => item.forecastAt?.includes(`T${hour}:00:00`));
+    expect(find('10')).toMatchObject({ precipitationAmount: 0.7, precipitationProbability: 0, precipitationType: 'NONE',
+      precipitationAmountSource: 'KMA_KIML', temperature: -20 });
+    expect(find('11')).toMatchObject({ precipitationAmount: undefined, precipitationProbability: 0, temperature: -20 });
+    expect(forecast.timelineHourly?.[10].precipitationAmount).toBe(0.7);
+    expect(forecast.daily[0].precipitationAmount).toBeUndefined();
+    expect(precipitationNotice(forecast.hourly, 'rain', cutoverTime, Infinity)?.body).toContain('우산');
+    expect(precipitationNotice([find('11')!], 'rain', cutoverTime, Infinity)).toBeUndefined();
+  });
+
+  it('정규 전국 수집과 당일 보완 수집에서 모두 PCP 외부 요청을 제거한다', async () => {
+    const db = asD1Database(database);
+    const source = vi.spyOn(KmaNationwideForecastProvider.prototype, 'getField').mockRejectedValue(new Error('fixture'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await collectNationwideForecast(db, 'synthetic', now, true);
+    expect(source.mock.calls.some(([request]) => request.variable === 'TMP')).toBe(true);
+    expect(source.mock.calls.every(([request]) => request.variable !== 'PCP')).toBe(true);
+    source.mockClear();
+    await backfillTodayTimelineForecast(db, 'synthetic', now, true);
+    expect(source.mock.calls.some(([request]) => request.variable === 'POP')).toBe(true);
+    expect(source.mock.calls.every(([request]) => request.variable !== 'PCP')).toBe(true);
+  });
+
   it('당일 첫 자외선 발표의 지난 시간과 최신 발표의 미래 시간을 함께 제공한다', async () => {
     const db = asD1Database(database);
     const location = { nx: 57, ny: 124, regionName: '시흥시 은행동',

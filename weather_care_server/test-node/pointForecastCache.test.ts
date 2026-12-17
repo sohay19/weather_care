@@ -32,6 +32,24 @@ beforeEach(async () => {
 });
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();database.close();});
 describe('결측 격자 공공데이터 예보 캐시',()=>{
+  it('KIM 전환이 기존 대상 캐시에 남은 확인 격자를 제외하고 나머지 보완 요청은 수행한다', async () => {
+    const db = asD1Database(database);
+    const excluded = { nx: 46, ny: 131 };
+    await saveCollectedCache(db, { key: 'COLLECTED_NATIONWIDE_LAND_GRIDS', type: 'COLLECTED_NATIONWIDE_LAND_GRIDS',
+      value: { grids: [excluded, grid] }, updatedAt: now });
+    await saveCollectedCache(db, { key: 'POINT_FORECAST_TARGETS_202610091100', type: 'POINT_FORECAST_TARGETS',
+      value: { grids: [excluded, grid], forecastChecked: true }, updatedAt: now });
+    const provider = vi.spyOn(KmaWeatherProvider.prototype, 'getLatestForecastByRegion').mockResolvedValue(forecast());
+    await collectPointForecasts(db, 'synthetic', now, [], true);
+    expect(provider).toHaveBeenCalledExactlyOnceWith(grid.nx, grid.ny, base);
+    expect((await getCollectedCache<{ grids: Array<typeof grid> }>(db, 'POINT_FORECAST_TARGETS_202610091100'))?.value.grids)
+      .toEqual([grid]);
+    await saveCollectedCache(db, { key: 'COLLECTED_POINT_FORECAST_46_131', type: 'COLLECTED_POINT_FORECAST',
+      value: { ...excluded, forecast: forecast() }, updatedAt: now });
+    expect(await readPointForecast(db, excluded.nx, excluded.ny, now)).toBeDefined();
+    expect(await readPointForecast(db, excluded.nx, excluded.ny, now, true)).toBeUndefined();
+  });
+
   it('설치·대표 지역 참고가 없어도 육지와 겹치는 격자를 수집하고 동시·반복 요청은 한 번만 호출한다',async()=>{
     const db=asD1Database(database);
     const provider=vi.spyOn(KmaWeatherProvider.prototype,'getLatestForecastByRegion').mockResolvedValue(forecast());

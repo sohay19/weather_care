@@ -155,7 +155,7 @@ function forecastGapReader(db: DatabaseSync) {
       stored = new Map(rows.map(r=>[[r.issue_time,r.valid_time,r.variable].join(':'),Date.parse(String(r.updated_at))]));
     }
     const plannedAt = Math.floor(issue.at/600_000)*600_000;
-    const plan = nationwideForecastPlan(new Date(plannedAt));
+    const plan = nationwideForecastPlan(new Date(plannedAt), issue.kimRain);
     const missing = plan.filter(r=>{
       const savedAt = stored!.get([r.issue,r.valid,r.variable].join(':'));
       return savedAt===undefined || savedAt>issue.at;

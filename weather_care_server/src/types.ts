@@ -1,3 +1,6 @@
+import type { KimRainHour } from './services/kimLocalRain';
+import type { NationwideLocation } from './regions/nationwideLocation';
+
 export type RecommendationType =
   | 'UMBRELLA'
   | 'RAINCOAT'
@@ -257,6 +260,7 @@ export interface WeatherSnapshot {
   /** 이전 앱과의 호환을 위한 보수적 하한값 */
   precipitationAmount?: number;
   precipitationAmountRange?: AmountRange;
+  precipitationAmountSource?: 'KMA_KIML';
   /** 이전 앱과의 호환을 위한 PTY 기반 파생값 */
   snowProbability?: number;
   snowExpected?: boolean;
@@ -444,6 +448,8 @@ export interface RateLimitBinding {
 export type ServerEnv = {
   /** 접근 키와 전용 DB를 사용하는 Node 시험 서버의 샘플 조회만 허용한다. */
   TEST_DATA_ENABLED?: boolean;
+  KIM_RAIN_REPLACES_PCP?: boolean;
+  KIM_LOCAL_RAIN_HOURS?: (location: NationwideLocation, now: Date) => Promise<KimRainHour[]>;
   DB: D1Database;
   /** 외부 API 원본·수집 상태·호출 예산을 저장하는 공용 DB. */
   WEATHER_DB?: D1Database;

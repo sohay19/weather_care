@@ -690,7 +690,7 @@ List<HourlyWeatherItem> _weekTimelineItems(
       if (end == null) continue;
       final start = end.subtract(const Duration(hours: 1));
       if (dateInKorea(start) != date ||
-          (hour.probability == null && hour.amount == null)) {
+          (!hour.kimRain && hour.probability == null && hour.amount == null)) {
         continue;
       }
       items.add(HourlyWeatherItem(
@@ -707,6 +707,7 @@ List<HourlyWeatherItem> _weekTimelineItems(
         precipitationProbability: hour.probability,
         precipitationAmount: null,
         precipitationAmountLabel: hour.amount?.label,
+        kimRain: hour.kimRain,
         snowExpected: null,
         snowfallAmount: null,
         windSpeed: null,

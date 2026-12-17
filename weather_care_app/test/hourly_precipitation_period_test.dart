@@ -295,6 +295,48 @@ void main() {
     expect(find.text('1mm 미만'), findsNWidgets(24));
   });
 
+  testWidgets('Main 강수 그래프는 KIM 소수와 0을 표시하고 PCP 구간은 자료 없음으로 표시한다',
+      (tester) async {
+    const date = '2026-12-17';
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: HourlyForecastSection(
+          now: DateTime.parse('2026-12-17T09:00:00+09:00'),
+          keyPrefix: 'main',
+          items: [
+            HourlyWeatherItem.fromJson({
+              ..._slot(date, 6),
+              'precipitationAmount': 0.42,
+              'precipitationAmountRange': {'type': 'VALUE', 'min': 0.42},
+              'precipitationAmountSource': 'KMA_KIML',
+            }),
+            HourlyWeatherItem.fromJson(_slot(date, 7)),
+            HourlyWeatherItem.fromJson({
+              ..._slot(date, 8),
+              'precipitationAmount': 0,
+              'precipitationAmountRange': {'type': 'VALUE', 'min': 0},
+              'precipitationAmountSource': 'KMA_KIML',
+            }),
+          ],
+        ),
+      ),
+    ));
+    tester
+        .widget<ChoiceChip>(
+            find.byKey(const ValueKey('main-hourly-filter-precipitation')))
+        .onSelected!(true);
+    await tester.pumpAndSettle();
+    expect(find.text('0.4mm'), findsOneWidget);
+    expect(find.text('0mm'), findsOneWidget);
+    expect(find.text('1mm 미만'), findsNothing);
+    expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('main-kim-rain-missing-6')))
+            .data,
+        '자료 없음');
+    expect(find.text('강수량 (KIM 국지예보)'), findsOneWidget);
+  });
+
   testWidgets('오늘 00시 기온은 표시해도 어제 23~24시 강수는 오늘에 섞지 않는다', (tester) async {
     await _pump(tester, [_slot(dateInKorea(DateTime.now()), 0)]);
     expect(find.text('00시'), findsOneWidget);

@@ -161,6 +161,7 @@ class HourlyWeatherItem {
   final double? precipitationProbability;
   final double? precipitationAmount;
   final String? precipitationAmountLabel;
+  final bool kimRain;
   final bool? snowExpected;
   // 단기예보 SNO의 해당 1시간 신적설. 현재 지면의 총 적설이 아니다.
   final double? snowfallAmount;
@@ -184,6 +185,7 @@ class HourlyWeatherItem {
     required this.precipitationProbability,
     required this.precipitationAmount,
     this.precipitationAmountLabel,
+    this.kimRain = false,
     required this.snowExpected,
     required this.snowfallAmount,
     this.snowfallAmountLabel,
@@ -228,6 +230,7 @@ class HourlyWeatherItem {
         json['precipitationAmountRange'],
         'mm',
       ),
+      kimRain: json['precipitationAmountSource'] == 'KMA_KIML',
       snowExpected: explicitSnowExpected == true ||
               (legacySnowProbability != null && legacySnowProbability > 0) ||
               (snowfallAmount != null && snowfallAmount > 0)

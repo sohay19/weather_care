@@ -286,6 +286,7 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
             period.start.toUtc().add(const Duration(hours: 9)).hour;
         final previous = precipitationByHour[startHour];
         if (previous == null ||
+            (item.kimRain && !previous.kimRain) ||
             !_hasValue(_HourlyMetric.precipitation, previous)) {
           precipitationByHour[startHour] = item;
         }
@@ -414,9 +415,19 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
               ? 80.0
               : 72.0,
     );
+    final kimRainOnly = selected == _HourlyMetric.precipitation &&
+        selectedItems.any((item) => item.kimRain);
     final series = _chartSeries(
         selected, selectedItems, WeatherCareTheme.of(context),
-        hours: selectedHours, snowObservations: observations);
+        hours: selectedHours,
+        snowObservations: observations,
+        kimRainOnly: kimRainOnly);
+    final missingKimHours = <int>[
+      if (kimRainOnly)
+        for (var index = 0; index < selectedItems.length; index++)
+          if (!_hasRainAmount(selectedItems[index], kimRainOnly))
+            selectedHours[index],
+    ];
     final precipitation = selected == _HourlyMetric.precipitation ||
         selected == _HourlyMetric.snowfall;
     final combined = selected == _HourlyMetric.weather || precipitation;
@@ -747,6 +758,29 @@ class _HourlyForecastSectionState extends State<HourlyForecastSection>
                                       SizedBox(width: timelineEndPadding),
                                   ],
                                 ),
+                              if (missingKimHours.isNotEmpty)
+                                SizedBox(
+                                  width: timelineWidth,
+                                  height: MediaQuery.textScalerOf(context)
+                                      .scale(16),
+                                  child: Stack(children: [
+                                    for (final hour in missingKimHours)
+                                      Positioned(
+                                        left: (hour - selectedHours.first) *
+                                            pointWidth,
+                                        width: pointWidth,
+                                        child: Text(
+                                          '자료 없음',
+                                          key: ValueKey(
+                                              '${widget.keyPrefix}-kim-rain-missing-$hour'),
+                                          textAlign: TextAlign.center,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelSmall,
+                                        ),
+                                      ),
+                                  ]),
+                                ),
                             ])),
                   );
                 })),
@@ -835,7 +869,8 @@ bool _hasValue(_HourlyMetric metric, HourlyWeatherItem item) =>
           item.displayedApparentTemperature != null,
       _HourlyMetric.precipitation => item.precipitationProbability != null ||
           item.precipitationAmount != null ||
-          item.precipitationAmountLabel != null,
+          item.precipitationAmountLabel != null ||
+          item.kimRain,
       _HourlyMetric.snowfall => item.snowExpected != null ||
           item.snowfallAmount != null ||
           item.snowfallAmountLabel != null,
@@ -843,6 +878,10 @@ bool _hasValue(_HourlyMetric metric, HourlyWeatherItem item) =>
       _HourlyMetric.wind => item.windSpeed != null,
       _HourlyMetric.humidity => item.humidity != null,
     };
+
+bool _hasRainAmount(HourlyWeatherItem item, bool kimRainOnly) =>
+    (!kimRainOnly || item.kimRain) &&
+    (item.precipitationAmount != null || item.precipitationAmountLabel != null);
 
 void _showHourlyInfo(BuildContext context) {
   showDialog<void>(
@@ -913,7 +952,8 @@ const _humidityBands = [
 List<HourlyChartSeries> _chartSeries(_HourlyMetric metric,
     List<HourlyWeatherItem> items, WeatherCarePalette palette,
     {List<int> hours = const [],
-    Map<int, SnowDepthObservation> snowObservations = const {}}) {
+    Map<int, SnowDepthObservation> snowObservations = const {},
+    bool kimRainOnly = false}) {
   HourlyChartSeries chart(String id, String title, String unit,
           HourlyChartValue? Function(HourlyWeatherItem) value,
           {bool bars = false,
@@ -961,16 +1001,17 @@ List<HourlyChartSeries> _chartSeries(_HourlyMetric metric,
     _HourlyMetric.precipitation => [
         chart(
             'rain-amount',
-            '강수량',
+            kimRainOnly ? '강수량 (KIM 국지예보)' : '강수량',
             'mm',
-            (item) => HourlyChartValue.amount(
-                item.precipitationAmount, item.precipitationAmountLabel),
+            (item) => _hasRainAmount(item, kimRainOnly)
+                ? HourlyChartValue.amount(
+                    item.precipitationAmount, item.precipitationAmountLabel)
+                : null,
             color: palette.primaryDeep,
-            label: (item) =>
-                item.precipitationAmountLabel ??
-                (item.precipitationAmount == null
-                    ? null
-                    : '${formatWeatherNumber(item.precipitationAmount!)}mm')),
+            label: (item) => _hasRainAmount(item, kimRainOnly)
+                ? item.precipitationAmountLabel ??
+                    '${formatWeatherNumber(item.precipitationAmount!)}mm'
+                : null),
         chart('rain-probability', '강수확률', '%',
             (item) => number(item.precipitationProbability),
             bars: true,

@@ -3,6 +3,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import type { ServerEnv } from '../types';
 import { FixedWindowRateLimit } from './rateLimit';
 import { asD1Database, runSqliteMigrations, SqliteD1Database } from './sqliteD1';
+import { readKimRainFile } from './kimLocalRainFile';
 
 const REQUIRED_SECRET_NAMES = [
   'KMA_SERVICE_KEY',
@@ -56,12 +57,18 @@ export function nodeServerEnv(
   environment: NodeJS.ProcessEnv = process.env,
   weatherDatabase: SqliteD1Database = database,
 ): ServerEnv {
+  const testDataEnabled = !!environment.TEST_ACCESS_KEY?.trim() &&
+    nodeDatabasePath(environment) === resolve('/var/lib/weather-care/weather-care-users-test.sqlite');
+  const kimRainReplacesPcp = environment.KIM_RAIN_REPLACES_PCP === 'true';
+  const kimRainDirectory = (testDataEnabled || kimRainReplacesPcp) && environment.KIM_LOCAL_RAIN_DIRECTORY?.trim();
   return {
     DB: asD1Database(database),
     WEATHER_DB: asD1Database(weatherDatabase),
     WEATHER_COLLECTION_ENABLED: environment.WEATHER_COLLECTION_ENABLED ?? 'true',
-    TEST_DATA_ENABLED: !!environment.TEST_ACCESS_KEY?.trim() &&
-      nodeDatabasePath(environment) === resolve('/var/lib/weather-care/weather-care-users-test.sqlite'),
+    TEST_DATA_ENABLED: testDataEnabled,
+    KIM_RAIN_REPLACES_PCP: kimRainReplacesPcp,
+    KIM_LOCAL_RAIN_HOURS: kimRainDirectory
+      ? (location, now) => readKimRainFile(kimRainDirectory, location, now.getTime()) : undefined,
     INSTALLATION_ENROLL_LIMIT: new FixedWindowRateLimit(20, 60_000),
     ANALYTICS_DELETION_LIMIT: new FixedWindowRateLimit(3, 60_000),
     APP_ORIGIN: environment.APP_ORIGIN ?? 'http://127.0.0.1:8787',

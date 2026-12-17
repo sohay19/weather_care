@@ -38,6 +38,7 @@ export interface CollectionIssue {
   events?: string[];
   lastAt?: number;
   retryBlocked?: boolean;
+  kimRain?: boolean;
   auth: boolean;
 }
 
@@ -236,6 +237,7 @@ export function parseCollectionIssue(row: JournalEntry): CollectionIssue | undef
     phase: short(e.phase || e.stage) || undefined, timeoutMs: integer(e.timeoutMs),
     count: currentMissing ? integer(e.missing) : incompleteNational ? integer(e.missingFields) :
       incompleteMid ? Number(e.total) - Number(e.completed) : undefined,
+    ...(incompleteNational && e.kimRain === true ? { kimRain: true } : {}),
     retryBlocked: retryBlocked || undefined, auth,
   };
 }

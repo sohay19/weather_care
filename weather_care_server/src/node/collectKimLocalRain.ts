@@ -1,0 +1,114 @@
+import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { getApiHubUsage } from '../database/apiUsageRepository';
+import { KIM_HOUR_MS } from '../services/kimLocalRain';
+import { apiHubBudgetedFetch } from '../services/apiHubFetch';
+import { mapWithConcurrency } from '../utils/concurrencyLimiter';
+import { buildKimRainRun, isKimRainGrid, kimGridBytes, kimGridQuery, kimIssueTime, KIM_LEADS } from './kimLocalRainFile';
+import { nodeDatabasePath, nodeWeatherDatabasePath } from './runtime';
+import { asD1Database, SqliteD1Database } from './sqliteD1';
+
+// 다른 자료에 남겨 둘 공용 API허브 전송 여유를 보존한다.
+const kimBudgetCeiling = 4_000_000_000;
+const issueInterval = 6 * KIM_HOUR_MS;
+const leads = Array.from({ length: KIM_LEADS + 1 }, (_, lead) => lead);
+
+async function publish(path: string, bytes: Buffer): Promise<void> {
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    await writeFile(temporary, bytes, { mode: 0o600 });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+async function collectRun(db: D1Database, key: string, directory: string, issue: string, names: string[]) {
+  const forLead = (lead: number) => `${issue}-${lead}.bin`;
+  const available = new Set(leads.filter(lead => names.includes(forLead(lead))));
+  const readyName = `${issue}.rain`;
+  if (available.size === leads.length && names.includes(readyName)) return false;
+  const fetchGrid = apiHubBudgetedFetch({ db, provider: 'KIM_LOCAL_RAIN_GRID', now: new Date(),
+    clock: () => new Date(), sourceVersion: issue, maxBytes: kimGridBytes });
+  let attempted = 0;
+  let received = 0;
+  let stopped = false;
+  async function download(lead: number) {
+    if (available.has(lead) || stopped) return;
+    if ((await getApiHubUsage(db)).responseBytes + kimGridBytes > kimBudgetCeiling) {
+      stopped = true;
+      console.log(JSON.stringify({ event: 'kim_rain_grid_budget_deferred', issue }));
+      return;
+    }
+    const query = new URLSearchParams({ group: 'KIML', vars: 'RAIN', tmfc: issue, hf: String(lead),
+      ...kimGridQuery, dataType: 'BIN', authKey: key });
+    attempted++;
+    try {
+      const response = await fetchGrid(`https://apihub.kma.go.kr/api/typ06/url/nwp_nc_sfc2d_down.php?${query}`,
+        { signal: AbortSignal.timeout(35_000) });
+      if ([401, 403, 429].includes(response.status)) stopped = true;
+      const grid = Buffer.from(await response.arrayBuffer());
+      if (!response.ok || !isKimRainGrid(grid)) {
+        console.log(JSON.stringify({ event: 'kim_rain_grid_unavailable', issue, lead, status: response.status,
+          bytes: grid.length }));
+        return;
+      }
+      await publish(join(directory, forLead(lead)), grid);
+      available.add(lead);
+      received++;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'APIHUB_BUDGET_EXHAUSTED') stopped = true;
+      console.warn(JSON.stringify({ event: 'kim_rain_grid_request_failed', issue, lead }));
+    }
+  }
+
+  // 최신 회차의 최장 예측 파일이 올라오면 나머지 시간을 한 번씩 수집한다.
+  await download(KIM_LEADS);
+  if (available.has(KIM_LEADS)) {
+    await mapWithConcurrency(leads, 3, download);
+    if (received || !names.includes(readyName)) {
+      const rain = await buildKimRainRun(lead => join(directory, forLead(lead)), available);
+      if (rain) await publish(join(directory, readyName), rain);
+    }
+  }
+  console.log(JSON.stringify({ event: 'kim_rain_grid_collection_completed', issue, attempted, received,
+    grids: available.size, stopped }));
+  return stopped;
+}
+
+async function collectKimLocalRain(): Promise<void> {
+  const key = process.env.KMA_APIHUB_KEY?.trim();
+  const directory = process.env.KIM_LOCAL_RAIN_DIRECTORY?.trim();
+  const database = nodeDatabasePath();
+  const test = database === resolve('/var/lib/weather-care/weather-care-users-test.sqlite') && !!process.env.TEST_ACCESS_KEY?.trim();
+  const operational = database === resolve('/var/lib/weather-care/weather-care-users-production.sqlite') &&
+    process.env.KIM_RAIN_REPLACES_PCP === 'true';
+  if (!key || !directory || (!test && !operational)) {
+    throw new Error('KIM_RAIN_CONFIG_REQUIRED');
+  }
+  await mkdir(directory, { recursive: true, mode: 0o750 });
+  const names = await readdir(directory);
+  const now = Date.now();
+  const latest = Math.floor((now - 3 * KIM_HOUR_MS) / issueInterval) * issueInterval;
+  const issueCount = names.some(name => /^\d{10}\.rain$/.test(name)) ? 2 : 3;
+  const sqlite = new SqliteD1Database(nodeWeatherDatabasePath());
+  try {
+    for (let i = 0; i < issueCount; i++) {
+      const issue = new Date(latest - i * issueInterval).toISOString().replace(/[-:T]/g, '').slice(0, 10);
+      if (await collectRun(asD1Database(sqlite), key, directory, issue, names)) break;
+    }
+  } finally {
+    sqlite.close();
+  }
+  for (const name of names) {
+    const match = /^(\d{10})(?:-\d{1,2}\.bin|\.rain)(?:\.\d+\.tmp)?$/.exec(name);
+    if (match && kimIssueTime(match[1]) <= now - 60 * KIM_HOUR_MS) {
+      await rm(join(directory, name), { force: true });
+    }
+  }
+}
+
+void collectKimLocalRain().catch(error => {
+  console.error(JSON.stringify({ event: 'kim_rain_collection_failed', error: error?.name ?? 'Error' }));
+  process.exitCode = 1;
+});

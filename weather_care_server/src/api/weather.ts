@@ -1,6 +1,7 @@
 import { weatherDatabase } from '../database/weatherDatabase';
 import { formatWeatherNumber } from '../utils/weatherNumber';
 import { readNationwideRegion, readNationwideWeekly, readNationwideVisibility } from '../services/nationwideWeatherCache';
+import { kimRainForLocation, withKimRainTimeline, withKimRainWeek } from '../services/kimLocalRain';
 import { currentSnowFields } from '../services/currentSnowCache';
 import { currentUvFields } from '../services/currentUvCache';
 import { readTodayLivingIndices } from '../services/livingIndices';
@@ -171,7 +172,7 @@ router.get('/main', async (c) => {
     const generatedAt = new Date();
     location = await resolveSavedLocation(weatherDatabase(c.env), location, generatedAt);
     const [collected, weekly, visibilityRecord, ultraShortRecord] = await Promise.all([
-      readNationwideRegion(weatherDatabase(c.env), location, generatedAt),
+      readNationwideRegion(weatherDatabase(c.env), location, generatedAt, { rain: c.env }),
       getCollectedCache<CollectedWeeklyBundle>(
         weatherDatabase(c.env),
         collectedCacheKey.weekly(nx, ny),
@@ -273,7 +274,7 @@ router.get('/today', async (c) => {
       roadIceRecord, roadIceSnapshotRecord, preciseRoadControlRecord, weeklyRecord,
       visibilityRecord, ultraShortRecord, nationwidePrecipitation,
       roadControlSnapshotRecord, snowFields, uvFields] = await Promise.all([
-      readNationwideRegion(weatherDatabase(c.env), location, generatedAt, { includeTodayTimeline: true }),
+      readNationwideRegion(weatherDatabase(c.env), location, generatedAt, { includeTodayTimeline: true, rain: c.env }),
       settingsForRequest(
       c.env.DB,
       c.req.query('installationId'),
@@ -495,6 +496,7 @@ router.get('/today', async (c) => {
       tieredPreparations,
       ...sunTimes,
     });
+    const kimRain = c.env.KIM_RAIN_REPLACES_PCP ? undefined : await kimRainForLocation(c.env, location, generatedAt);
     const response: TodayWeatherResponse = {
       dataSource: current.dataRole === 'OBSERVATION'
         ? `${forecast.dataSource} · ${currentObservationSourceLabel(current)} · 서버 중앙 수집`
@@ -516,8 +518,8 @@ router.get('/today', async (c) => {
       currentPrecipitation: precipitation,
       currentRoadIce: roadIce,
       currentRoadControl: roadControl,
-      hourly: responseForecast.hourly,
-      timelineHourly: responseForecast.timelineHourly ?? responseForecast.hourly,
+      hourly: withKimRainTimeline(responseForecast.hourly, kimRain),
+      timelineHourly: withKimRainTimeline(responseForecast.timelineHourly ?? responseForecast.hourly, kimRain),
       recommendations,
       lifestyleMessages: [
         ...(drynessPreparations ? buildDrynessMessages(responseForecast, generatedAt) : []),
@@ -601,7 +603,7 @@ router.get('/weekly', async (c) => {
     const nationwideLocation = await resolveSavedLocation(weatherDatabase(c.env), { nx, ny, adminCode, regionName: requestedRegionName,
       coordinates: coordinatesFromQuery(c.req.query('latitude'), c.req.query('longitude')) }, now);
     const [collected, settings] = await Promise.all([
-      readNationwideWeekly(weatherDatabase(c.env), nationwideLocation, now),
+      readNationwideWeekly(weatherDatabase(c.env), nationwideLocation, now, c.env),
       settingsForRequest(
         c.env.DB,
         c.req.query('installationId'),
@@ -725,13 +727,14 @@ router.get('/weekly', async (c) => {
         snowProbabilityIssuedAt: savedProbability?.issuedAt };
 
     }));
+    const kimRain = c.env.KIM_RAIN_REPLACES_PCP ? undefined : await kimRainForLocation(c.env, nationwideLocation, now);
     const serializedDays = displayedDays.map((day) => ({
       date: weekdayLabel(day.date),
       forecastDate: `${day.date.slice(0, 4)}-${day.date.slice(4, 6)}-${day.date.slice(6, 8)}`,
       weatherLabel: day.skyCondition,
       weatherDataComplete: day.weatherDataComplete,
       observationAvailability: day.observationAvailability,
-      precipitationDetail: day.precipitationDetail,
+      precipitationDetail: withKimRainWeek(day.precipitationDetail, day.date, kimRain),
       min: formatTemperature(day.minTemperature),
       max: formatTemperature(day.maxTemperature),
       minTemperatureSource: day.minTemperatureSource,

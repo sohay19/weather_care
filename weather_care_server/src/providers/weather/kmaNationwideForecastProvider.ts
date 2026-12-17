@@ -6,6 +6,14 @@ import { HOUR_MS } from '../../collection/sourcePublicationSchedule';
 export const NATIONAL_FORECAST_VARIABLES = ['TMP', 'REH', 'WSD', 'VEC', 'SKY', 'PTY', 'POP', 'PCP', 'SNO'] as const;
 // 풍향 파일이 늦거나 미제공이어도 같은 발표의 나머지 예보를 보존한다.
 export const NATIONAL_FORECAST_REQUIRED_VARIABLES = NATIONAL_FORECAST_VARIABLES.filter((variable) => variable !== 'VEC');
+const NATIONAL_FORECAST_KIM_VARIABLES = NATIONAL_FORECAST_VARIABLES.filter((variable) => variable !== 'PCP');
+const NATIONAL_FORECAST_KIM_REQUIRED_VARIABLES = NATIONAL_FORECAST_REQUIRED_VARIABLES.filter((variable) => variable !== 'PCP');
+
+export function nationwideForecastFields(kimRain = false) {
+  return kimRain
+    ? { variables: NATIONAL_FORECAST_KIM_VARIABLES, required: NATIONAL_FORECAST_KIM_REQUIRED_VARIABLES }
+    : { variables: NATIONAL_FORECAST_VARIABLES, required: NATIONAL_FORECAST_REQUIRED_VARIABLES };
+}
 export type NationalForecastVariable = typeof NATIONAL_FORECAST_VARIABLES[number] | 'TMN' | 'TMX';
 export interface NationalForecastRequest { issue: string; valid: string; variable: NationalForecastVariable }
 
@@ -23,8 +31,9 @@ export function nationwideForecastSchedule(now: Date) {
   };
 }
 
-export function nationwideForecastPlan(now: Date): NationalForecastRequest[] {
+export function nationwideForecastPlan(now: Date, kimRain = false): NationalForecastRequest[] {
   const {issue, fullIssue, coverageIssue} = nationwideForecastSchedule(now);
+  const { variables } = nationwideForecastFields(kimRain);
   const requests: NationalForecastRequest[] = [];
   const todayStart = compactClock(issue); todayStart.setUTCHours(0, 0, 0, 0);
   for (const [base, nearOnly] of [[issue, true], [fullIssue, false]] as const) {
@@ -38,7 +47,7 @@ export function nationwideForecastPlan(now: Date): NationalForecastRequest[] {
       // 연장 마지막 날은 모든 요소가 3시간 간격이며 풍속·강수량·적설은 정성 코드다.
       if (validClock > extended && validClock.getUTCHours() % 3 !== 0) continue;
       const valid = compactTime(validClock);
-      for (const variable of NATIONAL_FORECAST_VARIABLES) {
+      for (const variable of variables) {
         // 05시·17시 전체 수집의 마지막 연장일 VEC는 반복 빈 응답이므로 요청·재시도에서 제외한다.
         if (variable === 'VEC' && validClock > extended) continue;
         requests.push({ issue: base, valid, variable });

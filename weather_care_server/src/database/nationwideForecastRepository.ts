@@ -1,6 +1,6 @@
 import { gzipSync, gunzipSync } from 'fflate';
 import { buildForecastFromItems, latestBaseDateTimes, snapshotFromSlot, type KmaForecastItem } from '../providers/weather/kmaWeatherProvider';
-import { compactClock, compactTime, NATIONAL_FORECAST_VARIABLES, NATIONAL_FORECAST_REQUIRED_VARIABLES,
+import { compactClock, compactTime, nationwideForecastFields,
   isExtendedForecast, nationwideForecastSchedule, type NationalForecastRequest, type NationalForecastVariable } from '../providers/weather/kmaNationwideForecastProvider';
 import type { ParsedGrid } from '../providers/weather/kmaGridObservationProvider';
 import type { WeatherForecast } from '../providers/weather/weatherProvider';
@@ -33,8 +33,10 @@ export async function saveNationwideForecastField(db: D1Database, request: Natio
       JSON.stringify({ encoding: 'F64LE_GZIP_BLOCK512', width: 149, height: 253, blocks }), now.toISOString()).run();
 }
 
-export async function readNationwideForecast(db: D1Database | undefined, nx: number, ny: number, now: Date): Promise<WeatherForecast | null> {
+export async function readNationwideForecast(db: D1Database | undefined, nx: number, ny: number, now: Date,
+  kimRain = false): Promise<WeatherForecast | null> {
   if (!db || !Number.isInteger(nx) || !Number.isInteger(ny) || nx < 1 || nx > 149 || ny < 1 || ny > 253) return null;
+  const { variables, required } = nationwideForecastFields(kimRain);
   const start = new Date(now.getTime() + 9 * 3_600_000); start.setUTCHours(0, 0, 0, 0);
   const latest = latestBaseDateTimes(now, 1)[0];
   const cutoff = latest.baseDate + latest.baseTime.slice(0, 2);
@@ -61,12 +63,12 @@ export async function readNationwideForecast(db: D1Database | undefined, nx: num
   const missingWindDirection = new Set<string>();
   let latestIssue = '';
   for (const [valid, issues] of slots) {
-    // 필수 8개 변수는 같은 발표에서 선택한다. 풍향만 빠져도 다른 요소를 버리지 않는다.
+    // 단기예보 필수 변수는 같은 발표에서 선택한다.
     let complete: FieldRow[] | undefined;
     for (const rows of issues.values()) {
-      if (!NATIONAL_FORECAST_REQUIRED_VARIABLES.every((variable) => rows.some((r) => r.variable === variable))) continue;
+      if (!required.every((variable) => rows.some((r) => r.variable === variable))) continue;
       try {
-        const values = rows.filter((r) => NATIONAL_FORECAST_VARIABLES.includes(r.variable as typeof NATIONAL_FORECAST_VARIABLES[number]))
+        const values = rows.filter((r) => variables.some(variable => variable === r.variable))
           .flatMap((row) => { const value = valueAt(row, index % BLOCK_CELLS, blockCells);
             return validValue(row.variable, value) ? [item(row, nx, ny, value)] : []; });
         items.push(...values);
@@ -104,14 +106,15 @@ export async function readNationwideForecast(db: D1Database | undefined, nx: num
   catch { return null; }
 }
 
-export async function readNationwideTodayTimeline(db: D1Database | undefined, nx: number, ny: number, now: Date): Promise<WeatherSnapshot[]> {
+export async function readNationwideTodayTimeline(db: D1Database | undefined, nx: number, ny: number, now: Date,
+  kimRain = false): Promise<WeatherSnapshot[]> {
   if (!db || !Number.isInteger(nx) || !Number.isInteger(ny) || nx < 1 || nx > 149 || ny < 1 || ny > 253) return [];
   const start = new Date(now.getTime() + 9 * HOUR_MS); start.setUTCHours(0, 0, 0, 0);
   const end = new Date(start.getTime() + 24 * HOUR_MS);
   const latest = latestBaseDateTimes(now, 1)[0];
   const index = (ny - 1) * 149 + nx - 1;
   const blockCells = Math.min(BLOCK_CELLS, 37_697 - Math.floor(index / BLOCK_CELLS) * BLOCK_CELLS);
-  const required = NATIONAL_FORECAST_REQUIRED_VARIABLES;
+  const { variables, required } = nationwideForecastFields(kimRain);
   const results = await db.prepare(`WITH complete AS (
     SELECT issue_time,valid_time FROM nationwide_forecast_fields
     WHERE valid_time BETWEEN ? AND ? AND issue_time <= ? AND issue_time < valid_time
@@ -120,9 +123,9 @@ export async function readNationwideTodayTimeline(db: D1Database | undefined, nx
   ) SELECT f.issue_time AS issue,f.valid_time AS valid,f.variable,
     json_extract(CASE WHEN json_valid(f.payload) THEN f.payload ELSE '{}' END, ?) AS payload,f.updated_at AS updatedAt
     FROM complete JOIN nationwide_forecast_fields f USING (issue_time,valid_time)
-    WHERE f.variable NOT IN ('TMN','TMX') ORDER BY f.valid_time,f.issue_time DESC`)
+    WHERE f.variable IN (${variables.map(() => '?').join(',')}) ORDER BY f.valid_time,f.issue_time DESC`)
     .bind(compactTime(start), compactTime(end), latest.baseDate + latest.baseTime.slice(0, 2), ...required,
-      required.length, `$.blocks[${Math.floor(index / BLOCK_CELLS)}]`).all<FieldRow>();
+      required.length, `$.blocks[${Math.floor(index / BLOCK_CELLS)}]`, ...variables).all<FieldRow>();
   const timeline: WeatherSnapshot[] = [];
   for (const [valid, issues] of fieldsByValidTime(results.results)) {
     for (const [issue, rows] of issues) {
@@ -191,11 +194,12 @@ function item(row: FieldRow, nx: number, ny: number, value: number): KmaForecast
 }
 
 // 현재 이후의 완성된 원본 1시각을 전수 검사한다. 파일 미수집은 공간 결측으로 판정하지 않는다.
-export async function missingLandForecastGrids(db: D1Database, grids: readonly { nx: number; ny: number }[], now: Date) {
+export async function missingLandForecastGrids(db: D1Database, grids: readonly { nx: number; ny: number }[], now: Date,
+  kimRain = false) {
   const missing = new Set<string>() as Set<string> & { sourceAvailable: boolean };
   missing.sourceAvailable = false;
   const base = latestBaseDateTimes(now, 1)[0];
-  const required = NATIONAL_FORECAST_REQUIRED_VARIABLES;
+  const { required } = nationwideForecastFields(kimRain);
   const complete = await db.prepare(`SELECT issue_time AS issue,valid_time AS valid FROM nationwide_forecast_fields
     WHERE valid_time >= ? AND issue_time <= ? AND variable IN (${required.map(() => '?').join(',')})
     GROUP BY issue_time,valid_time HAVING COUNT(DISTINCT variable)=? ORDER BY valid_time,issue_time DESC LIMIT 1`)
@@ -204,7 +208,7 @@ export async function missingLandForecastGrids(db: D1Database, grids: readonly {
   if (!complete) return missing;
   const rows = await db.prepare('SELECT variable,payload FROM nationwide_forecast_fields WHERE issue_time=? AND valid_time=?')
     .bind(complete.issue, complete.valid).all<{ variable: NationalForecastVariable; payload: string }>();
-  const fields = new Map(rows.results.filter((row) => required.includes(row.variable as typeof required[number]))
+  const fields = new Map(rows.results.filter((row) => required.some(variable => variable === row.variable))
     .map((row) => [row.variable, JSON.parse(row.payload).blocks as string[]]));
   for (const { nx, ny } of grids) {
     const index = (ny-1)*149 + nx-1;

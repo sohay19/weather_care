@@ -14,8 +14,18 @@ interface PointForecast { nx: number; ny: number; forecast: WeatherForecast; ver
 const POINT_FORECAST_VERSION = 2; // 실황 문구 조합에 필요한 원본 SKY 코드 포함
 export const POINT_FORECAST_DAILY_CALL_LIMIT = 9000;
 const cacheKey = (nx: number, ny: number) => `COLLECTED_POINT_FORECAST_${nx}_${ny}`;
+// 전국 단기예보로 48시간을 확보한 실황 결측 보완 격자.
+const nationwideOnlyGrids = new Set([
+  '46:131', '51:132', '54:132', '54:133', '54:134', '54:135', '55:136',
+  '62:143', '66:144', '70:144', '72:144', '73:144', '78:144', '79:144',
+  '81:146', '82:148', '82:149', '82:150', '83:150',
+]);
+const pointForecastEnabled = (nx: number, ny: number, kimRain: boolean) =>
+  !kimRain || !nationwideOnlyGrids.has(`${nx}:${ny}`);
 
-export async function readPointForecast(db: D1Database | undefined, nx: number, ny: number, now: Date): Promise<WeatherForecast | undefined> {
+export async function readPointForecast(db: D1Database | undefined, nx: number, ny: number, now: Date,
+  kimRain = false): Promise<WeatherForecast | undefined> {
+  if (!pointForecastEnabled(nx, ny, kimRain)) return;
   const record = await getCollectedCache<PointForecast>(db, cacheKey(nx, ny));
   if (record?.status !== 'AVAILABLE' || !cacheRecordIsFresh(record, 6 * 3_600_000, now) ||
       record.value.nx !== nx || record.value.ny !== ny) return undefined;
@@ -28,7 +38,8 @@ export async function readPointForecast(db: D1Database | undefined, nx: number, 
   return forecast;
 }
 
-export async function collectPointForecasts(db: D1Database, serviceKey: string, now: Date, activeTargets?: Grid[]): Promise<void> {
+export async function collectPointForecasts(db: D1Database, serviceKey: string, now: Date, activeTargets?: Grid[],
+  kimRain = false): Promise<void> {
   if (!serviceKey.trim()) throw new Error('KMA service key is not configured');
   const base = latestBaseDateTimes(now, 1, HOUR_MS)[0];
   const issue = base.baseDate + base.baseTime;
@@ -36,14 +47,17 @@ export async function collectPointForecasts(db: D1Database, serviceKey: string, 
   if (!attempt) return;
   const version = await db.prepare('SELECT version FROM administrative_boundary_dataset WHERE singleton=1').first<{ version: string }>();
   const targetKey = `POINT_FORECAST_TARGETS_${issue}`;
-  const cachedTargets = await getCollectedCache<{ grids: Grid[]; boundaryVersion?: string; forecastChecked?: boolean }>(db, targetKey);
-  let grids = cachedTargets?.value.boundaryVersion === version?.version ? cachedTargets?.value.grids : undefined;
+  const cachedTargets = await getCollectedCache<{ grids: Grid[]; boundaryVersion?: string; forecastChecked?: boolean;
+    kimRain?: boolean }>(db, targetKey);
+  let grids = cachedTargets?.value.boundaryVersion === version?.version && Boolean(cachedTargets?.value.kimRain) === kimRain
+    ? cachedTargets?.value.grids : undefined;
   if (!grids || !cachedTargets?.value.forecastChecked) {
     const land = await getCollectedCache<{ boundaryVersion: string; grids: Grid[] }>(db, 'COLLECTED_NATIONWIDE_LAND_GRIDS');
     if (version && (land?.status !== 'AVAILABLE' || land.value.boundaryVersion !== version.version)) throw new Error('NATIONWIDE_LAND_GRIDS_NOT_READY');
     const active = activeTargets ? {results: activeTargets} : await db.prepare('SELECT DISTINCT nx,ny FROM installations').all<Grid>();
-    const targets = [...new Map([...(land?.value.grids ?? []), ...active.results].map((grid) => [`${grid.nx}:${grid.ny}`,grid])).values()];
-    const missing = await missingLandForecastGrids(db, targets, now);
+    const targets = [...new Map([...(land?.value.grids ?? []), ...active.results].map((grid) => [`${grid.nx}:${grid.ny}`,grid])).values()]
+      .filter(({ nx, ny }) => pointForecastEnabled(nx, ny, kimRain));
+    const missing = await missingLandForecastGrids(db, targets, now, kimRain);
     // 지속적인 실황 공간 결측 격자도 정확한 지점 예보를 미리 확보한다.
     let snapshot: Awaited<ReturnType<typeof getGridObservationSnapshot>> = null;
     const targetAt = Date.parse(gridObservationKoreanIso(latestGridObservationTime(now)));
@@ -55,13 +69,13 @@ export async function collectPointForecasts(db: D1Database, serviceKey: string, 
       .map((grid) => [`${grid.nx}:${grid.ny}`,grid])).values()];
     // 원본 파일이 아직 없으면 대상 목록을 고정하지 않고 다음 수집에서 재판정한다.
     if (snapshot || missing.sourceAvailable) await saveCollectedCache(db, { key: targetKey, type: 'POINT_FORECAST_TARGETS',
-      value: { grids, boundaryVersion: version?.version, forecastChecked: missing.sourceAvailable }, updatedAt: now });
+      value: { grids, boundaryVersion: version?.version, forecastChecked: missing.sourceAvailable, kimRain }, updatedAt: now });
   }
   let stopped = false;
   let collected = 0;
   await mapWithConcurrency(grids, 4, async ({ nx, ny }) => {
-    if (stopped) return;
-    const cached = await readPointForecast(db, nx, ny, now);
+    if (stopped || !pointForecastEnabled(nx, ny, kimRain)) return;
+    const cached = await readPointForecast(db, nx, ny, now, kimRain);
     const record = await getCollectedCache<PointForecast>(db, cacheKey(nx, ny));
     if (cached?.baseDate + cached?.baseTime === issue && record?.value.version === POINT_FORECAST_VERSION) return;
     const lease = `POINT_FORECAST_ATTEMPT_${POINT_FORECAST_VERSION}_${issue}_${nx}_${ny}`;
@@ -95,7 +109,7 @@ export async function collectPointForecasts(db: D1Database, serviceKey: string, 
         elapsedMs: Math.round(performance.now() - started), timeoutMs: 30_000, ...diagnostic }));
     }
   });
-  console.log(JSON.stringify({ event: 'point_forecast_collection_completed', issue, targets: grids.length, collected, stopped }));
+  console.log(JSON.stringify({ event: 'point_forecast_collection_completed', issue, targets: grids.length, kimRain, collected, stopped }));
 }
 
 export function pointForecastFetch(db: D1Database): typeof fetch {

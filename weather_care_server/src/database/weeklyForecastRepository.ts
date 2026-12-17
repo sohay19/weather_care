@@ -96,7 +96,7 @@ function isDailyWeatherForecast(value: unknown): value is DailyWeatherForecast {
   return typeof day.date === 'string' && /^\d{8}$/.test(day.date) &&
     typeof day.skyCondition === 'string' &&
     typeof day.precipitationProbability === 'number' &&
-    typeof day.precipitationAmount === 'number' &&
+    (day.precipitationAmount === undefined || typeof day.precipitationAmount === 'number') &&
     (day.snowProbability === undefined || typeof day.snowProbability === 'number') &&
     (day.snowfallAmount === undefined || typeof day.snowfallAmount === 'number');
 }

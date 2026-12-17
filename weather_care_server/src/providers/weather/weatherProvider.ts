@@ -2,8 +2,8 @@ import { WeatherSnapshot } from '../../types';
 
 export interface DailyPrecipitationDetail {
   kind: 'HOURLY' | 'EXTENDED' | 'OBSERVATION';
-  /** Original one-hour PCP/POP values. forecastAt is the END of the interval. */
-  hours: { forecastAt: string; probability?: number; amountText?: string }[];
+  /** forecastAt is the END of the one-hour interval. */
+  hours: { forecastAt: string; probability?: number; amountText?: string; precipitationAmountSource?: 'KMA_KIML' }[];
   /** Extended forecasts are not quantitative hourly PCP; never sum their codes. */
   extendedMaxProbability?: number;
   /** Actual daily rainfall at the nearest available KMA station. */
@@ -43,7 +43,7 @@ export interface DailyWeatherForecast {
   precipitationDetail?: DailyPrecipitationDetail;
   skyCondition: string;
   precipitationProbability: number;
-  precipitationAmount: number;
+  precipitationAmount?: number;
   snowProbability?: number;
   /** Snow-forecast periods' precipitation probability; not an independent ensemble probability. */
   snowProbabilitySource?: 'KMA_PRECIPITATION_FORECAST';

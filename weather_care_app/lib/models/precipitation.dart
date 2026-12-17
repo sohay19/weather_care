@@ -87,8 +87,14 @@ class PrecipitationHour {
   final DateTime? forecastAt;
   final double? probability;
   final PrecipitationAmount? amount;
+  final bool kimRain;
 
-  const PrecipitationHour({this.forecastAt, this.probability, this.amount});
+  const PrecipitationHour({
+    this.forecastAt,
+    this.probability,
+    this.amount,
+    this.kimRain = false,
+  });
 
   factory PrecipitationHour.fromJson(Object? value) {
     if (value is! Map<String, dynamic>) return const PrecipitationHour();
@@ -105,6 +111,7 @@ class PrecipitationHour {
       forecastAt: at,
       probability: precipitationProbability(value['probability']),
       amount: PrecipitationAmount.parse(value['amountText']),
+      kimRain: value['precipitationAmountSource'] == 'KMA_KIML',
     );
   }
 }

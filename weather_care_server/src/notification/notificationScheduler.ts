@@ -586,7 +586,7 @@ async function defaultForecastLoader(
   const now = new Date();
   const { resolveSavedLocation } = await import('../regions/resolvedLocation');
   const location = await resolveSavedLocation(weatherDatabase(env), { nx, ny, coordinates, regionName }, now);
-  const cached = await readNationwideRegion(weatherDatabase(env), location, now);
+  const cached = await readNationwideRegion(weatherDatabase(env), location, now, { rain: env });
   if (!cached) throw new Error('COLLECTED_FORECAST_NOT_READY');
   const { readTodayLivingIndices } = await import('../services/livingIndices');
   const { withLivingIndexAdvice } = await import('../services/livingIndexAdvice');

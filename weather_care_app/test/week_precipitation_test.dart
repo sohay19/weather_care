@@ -262,7 +262,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('전구 KIM은 중기 날짜에 하루 강설량으로만 표시한다', (tester) async {
+  testWidgets('중기 날짜에 하루 강수량과 강설량을 표시한다', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 1500));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final day = WeeklyForecastItem.fromJson({
@@ -274,6 +274,12 @@ void main() {
       'snowfallAmountUnit': 'MM',
       'snowfallAmountSource': 'KMA_KIMG',
       'snowfallAmount': 18.7,
+      'precipitationDetail': {
+        'kind': 'EXTENDED',
+        'hours': [],
+        'dailyForecastAmount': 0.4,
+        'extendedMaxProbability': 70,
+      },
     });
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -288,9 +294,25 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('week-calendar-2026-12-20')));
     await tester.pumpAndSettle();
     expect(find.textContaining('예상 강설량 18.7mm'), findsOneWidget);
+    expect(find.textContaining('하루 예상 강수량 0.4mm'), findsOneWidget);
     expect(find.textContaining('KIM 전구예보'), findsNothing);
     expect(find.byKey(const ValueKey('week-hourly-2026-12-20')), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  test('하루 강수량을 시간별 합계와 섞지 않고 0mm도 보존한다', () {
+    final day = WeeklyForecastItem.fromJson({
+      'forecastDate': '2026-12-31',
+      'precipitationDetail': {
+        'kind': 'HOURLY',
+        'hours': [_hour(10, amount: '2mm')],
+        'dailyForecastAmount': 0,
+      },
+    });
+    expect(weekPrecipitationAmount(day)?.label, '0mm');
+    expect(weekPrecipitationCompact(day, isPast: false),
+        '강수확률 최고 60% · 하루 예상 강수량 0mm');
+    expect(weekPrecipitationLines(day), ['0~24시 하루 예상 강수량 0mm']);
   });
 }
 

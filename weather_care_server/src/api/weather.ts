@@ -1,7 +1,7 @@
 import { weatherDatabase } from '../database/weatherDatabase';
 import { formatWeatherNumber } from '../utils/weatherNumber';
 import { readNationwideRegion, readNationwideWeekly, readNationwideVisibility } from '../services/nationwideWeatherCache';
-import { kimRainForLocation, withKimRainTimeline, withKimRainWeek } from '../services/kimLocalRain';
+import { KIM_HOUR_MS, kimRainForLocation, withKimGlobalRainWeek, withKimRainTimeline, withKimRainWeek } from '../services/kimLocalRain';
 import { kimSnowForDay, kimSnowForLocation, withKimSnowTimeline } from '../services/kimSnow';
 import { currentSnowFields } from '../services/currentSnowCache';
 import { currentUvFields } from '../services/currentUvCache';
@@ -699,11 +699,21 @@ router.get('/weekly', async (c) => {
         return [] as DailyWeatherForecast[];
       });
     const historyByDate = new Map<string, DailyWeatherForecast>(history.map(day => [day.date, day] as const));
+    const [kimRain, kimGlobalRain, kimSnow] = await Promise.all([
+      !c.env.KIM_RAIN_REPLACES_PCP || c.env.KIM_GLOBAL_RAIN_DAYS
+        ? kimRainForLocation(c.env, nationwideLocation, now) : undefined,
+      c.env.KIM_GLOBAL_RAIN_DAYS?.(nationwideLocation, now),
+      kimSnowForLocation(c.env, nationwideLocation, now),
+    ]);
+    const rainCoverageEnd = Math.max(now.getTime(), ...[...(kimRain?.values() ?? [])]
+      .map(hour => hour.issuedAt + 48 * KIM_HOUR_MS));
     const calendarDays = weeklyCalendarDays(
       liveDays,
       observedDays,
       responseDates,
       today,
+      kimGlobalRain,
+      rainCoverageEnd,
     );
     const airHistory = await getCollectedCache<NationwideAirQualitySnapshot>(
       weatherDatabase(c.env), collectedCacheKey.nationwideAir);
@@ -730,8 +740,6 @@ router.get('/weekly', async (c) => {
         snowProbabilityIssuedAt: savedProbability?.issuedAt };
 
     }));
-    const kimRain = c.env.KIM_RAIN_REPLACES_PCP ? undefined : await kimRainForLocation(c.env, nationwideLocation, now);
-    const kimSnow = await kimSnowForLocation(c.env, nationwideLocation, now);
     const supportsSnowMm = c.req.query('snowfallUnit') === 'mm';
     const serializedDays = displayedDays.map((day) => {
       const kimSnowfall = day.forecastSource === 'KMA_OBSERVATION' ? undefined : kimSnowForDay(kimSnow, day.date, now);
@@ -744,7 +752,8 @@ router.get('/weekly', async (c) => {
         weatherLabel: day.skyCondition,
         weatherDataComplete: day.weatherDataComplete,
         observationAvailability: day.observationAvailability,
-        precipitationDetail: withKimRainWeek(day.precipitationDetail, day.date, kimRain),
+        precipitationDetail: withKimRainWeek(day.precipitationDetail, day.date,
+          c.env.KIM_RAIN_REPLACES_PCP ? undefined : kimRain),
         min: formatTemperature(day.minTemperature),
         max: formatTemperature(day.maxTemperature),
         minTemperatureSource: day.minTemperatureSource,
@@ -768,7 +777,7 @@ router.get('/weekly', async (c) => {
           ? 'OBSERVATION'
           : day.forecastSource === 'KMA_MID_TERM'
             ? 'MID_TERM'
-            : 'SHORT_TERM',
+            : day.forecastSource === 'KMA_KIMG' ? 'DAILY' : 'SHORT_TERM',
         issuedAt: day.issuedAt,
         recordedAt: day.recordedAt,
         historical: day.historical === true,
@@ -776,7 +785,7 @@ router.get('/weekly', async (c) => {
         observationDistanceKm: day.observationDistanceKm,
         recommendations: day.forecastSource === 'KMA_OBSERVATION'
           ? []
-          : recommendationsForDay(
+          : day.forecastSource === 'KMA_KIMG' ? undefined : recommendationsForDay(
               day,
               forecast?.hourly ?? [],
               settings,
@@ -987,6 +996,8 @@ export function weeklyCalendarDays(
   observedDays: DailyWeatherForecast[],
   calendarDates: string[],
   today: string,
+  globalRain?: Map<number, number>,
+  rainCoverageEnd = Infinity,
 ): DailyWeatherForecast[] {
   const live = new Map(liveDays.map((day) => [compactCalendarDate(day.date), day]));
   const observed = new Map(
@@ -1002,7 +1013,15 @@ export function weeklyCalendarDays(
       continue;
     }
     const current = live.get(date);
-    if (current) result.push({ ...current, historical: false });
+    const compactDate = date.replaceAll('-', '');
+    const precipitationDetail = withKimGlobalRainWeek(current?.precipitationDetail, compactDate,
+      globalRain, rainCoverageEnd);
+    if (current) {
+      result.push({ ...current, historical: false, precipitationDetail });
+    } else if (precipitationDetail) {
+      result.push({ date: compactDate, forecastSource: 'KMA_KIMG', skyCondition: '정보 없음',
+        weatherDataComplete: false, precipitationProbability: 0, precipitationDetail });
+    }
   }
   return result;
 }

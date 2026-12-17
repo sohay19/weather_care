@@ -1,0 +1,10 @@
+[Unit]
+Description=날씨챙겨 공용 전국 KIM 하루 강수량 매시 갱신
+
+[Timer]
+OnCalendar=*-*-* *:57:00 UTC
+Persistent=true
+Unit=weather-care-kim-global-rain.service
+
+[Install]
+WantedBy=timers.target

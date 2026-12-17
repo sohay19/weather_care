@@ -455,6 +455,7 @@ export type ServerEnv = {
   KIM_SNOW_REPLACES_SNO?: boolean;
   KIM_LOCAL_SNOW_HOURS?: (location: NationwideLocation, now: Date) => Promise<KimRainHour[]>;
   KIM_GLOBAL_SNOW_DAYS?: (location: NationwideLocation, now: Date) => Promise<Map<number, number>>;
+  KIM_GLOBAL_RAIN_DAYS?: (location: NationwideLocation, now: Date) => Promise<Map<number, number>>;
   DB: D1Database;
   /** 외부 API 원본·수집 상태·호출 예산을 저장하는 공용 DB. */
   WEATHER_DB?: D1Database;

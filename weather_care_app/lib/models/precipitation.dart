@@ -47,12 +47,14 @@ class DailyPrecipitationDetail {
   final List<PrecipitationHour> hours;
   final double? extendedMaxProbability;
   final double? observedAmount;
+  final double? dailyForecastAmount;
 
   const DailyPrecipitationDetail({
     required this.kind,
     required this.hours,
     this.extendedMaxProbability,
     this.observedAmount,
+    this.dailyForecastAmount,
   });
 
   static DailyPrecipitationDetail? fromJson(Object? value) {
@@ -71,6 +73,7 @@ class DailyPrecipitationDetail {
       extendedMaxProbability:
           precipitationProbability(value['extendedMaxProbability']),
       observedAmount: _nonNegativeAmount(value['observedAmount']),
+      dailyForecastAmount: _nonNegativeAmount(value['dailyForecastAmount']),
     );
   }
 }

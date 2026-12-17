@@ -99,3 +99,13 @@ export function withKimRainWeek(detail: DailyPrecipitationDetail | undefined,
   });
   return { ...detail, hours: timelineHours };
 }
+
+export function withKimGlobalRainWeek(detail: DailyPrecipitationDetail | undefined, compactDate: string,
+  days: Map<number, number> | undefined, coverageEnd: number): DailyPrecipitationDetail | undefined {
+  if (!days?.size || detail?.kind === 'OBSERVATION') return detail;
+  const day = `${compactDate.slice(0, 4)}-${compactDate.slice(4, 6)}-${compactDate.slice(6, 8)}`;
+  const start = Date.parse(`${day}T00:00:00+09:00`);
+  const dailyForecastAmount = days.get(start);
+  if (start + 24 * KIM_HOUR_MS <= coverageEnd || dailyForecastAmount === undefined) return detail;
+  return { ...(detail ?? { kind: 'EXTENDED', hours: [] }), dailyForecastAmount };
+}

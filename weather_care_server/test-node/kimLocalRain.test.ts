@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { weeklyCalendarDays } from '../src/api/weather';
 import type { ServerEnv, WeatherSnapshot } from '../src/types';
-import { kimRainForLocation, mergeKimRainHours, withKimRainTimeline, withKimRainWeek } from '../src/services/kimLocalRain';
+import { kimRainForLocation, mergeKimRainHours, withKimGlobalRainWeek, withKimRainTimeline, withKimRainWeek } from '../src/services/kimLocalRain';
 import { isKimRainGrid, kimGridBytes, kimGridCell, kimHourlyHundredths } from '../src/node/kimLocalRainFile';
+import { buildGlobalPrecipitationRun, globalRainVariables, globalSnowGridBytes, globalSnowLeads,
+  readKimGlobalPrecipitation } from '../src/node/kimGlobalSnowFile';
+import { nodeServerEnv } from '../src/node/runtime';
+import { SqliteD1Database } from '../src/node/sqliteD1';
 
 const issue = Date.parse('2026-12-16T18:00:00Z');
 const end = Date.parse('2026-12-16T21:00:00Z');
@@ -18,6 +26,64 @@ const slot: WeatherSnapshot = {
 };
 
 describe('KIM local rain trial', () => {
+  it('keeps the global daily amount independent of local hours and observations', () => {
+    const detail = { kind: 'HOURLY' as const, hours: [{ forecastAt: '2026-12-18T01:00:00+09:00', amountText: '0.4mm' }] };
+    const start = Date.parse('2026-12-18T00:00:00+09:00');
+    const cutoff = Date.parse('2026-12-18T09:00:00+09:00');
+    const days = new Map([[start, 7.3], [Date.parse('2026-12-19T00:00:00+09:00'), 0]]);
+    expect(withKimGlobalRainWeek(detail, '20261218', days, cutoff)).toEqual({ ...detail, dailyForecastAmount: 7.3 });
+    expect(withKimGlobalRainWeek(detail, '20261218', days, Date.parse('2026-12-19T00:00:00+09:00'))).toBe(detail);
+    expect(withKimGlobalRainWeek(undefined, '20261219', days, cutoff))
+      .toEqual({ kind: 'EXTENDED', hours: [], dailyForecastAmount: 0 });
+    expect(withKimGlobalRainWeek(undefined, '20261220', days, cutoff)).toBeUndefined();
+    const observation = { kind: 'OBSERVATION' as const, hours: [], observedAmount: 0.2 };
+    expect(withKimGlobalRainWeek(observation, '20261218', days, cutoff)).toBe(observation);
+    const shortTerm = { date: '20261218', skyCondition: '맑음', precipitationProbability: 0, precipitationDetail: detail };
+    const calendar = weeklyCalendarDays([shortTerm], [], ['2026-12-18', '2026-12-19', '2026-12-20'],
+      '2026-12-18', days, cutoff);
+    expect(calendar).toMatchObject([
+      { date: '20261218', precipitationDetail: { ...detail, dailyForecastAmount: 7.3 } },
+      { date: '20261219', forecastSource: 'KMA_KIMG', weatherDataComplete: false,
+        precipitationDetail: { kind: 'EXTENDED', hours: [], dailyForecastAmount: 0 } },
+    ]);
+  });
+
+  it('decodes global cumulative rain as KST calendar-day differences including zero and missing endpoints', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'kim-global-rain-'));
+    try {
+      const issued = Date.parse('2026-12-17T00:00:00Z');
+      const path = (variable: string, lead: number) => join(directory, `${variable}-${lead}.bin`);
+      const leads = globalSnowLeads(issued);
+      expect(globalRainVariables.length * leads.length * 2).toBe(16);
+      const grid = Buffer.alloc(globalSnowGridBytes);
+      grid.writeInt32LE(109, 0);
+      grid.writeInt32LE(78, 4);
+      for (const [index, value] of [2.25, 2.65, 2.65].entries()) {
+        for (let offset = 8; offset < grid.length; offset += 4) grid.writeFloatLE(value, offset);
+        await writeFile(path('prec_acc', leads[index]), grid);
+      }
+      const result = await buildGlobalPrecipitationRun('rain', issued, path);
+      expect(result).toBeDefined();
+      await writeFile(join(directory, '2026121700.global-rain'), result!);
+      const amounts = await readKimGlobalPrecipitation(directory, bank, issued, 'rain');
+      expect([...amounts]).toEqual([
+        [Date.parse('2026-12-18T00:00:00+09:00'), 0.4],
+        [Date.parse('2026-12-19T00:00:00+09:00'), 0],
+      ]);
+      const database = new SqliteD1Database(':memory:');
+      try {
+        const config = { NODE_DATABASE_PATH: '/var/lib/weather-care/weather-care-users-production.sqlite',
+          KIM_GLOBAL_RAIN_DIRECTORY: directory };
+        expect(nodeServerEnv(database, config).KIM_GLOBAL_RAIN_DAYS).toBeUndefined();
+        const production = nodeServerEnv(database, { ...config, KIM_RAIN_REPLACES_PCP: 'true' });
+        expect(await production.KIM_GLOBAL_RAIN_DAYS?.(bank, new Date(issued))).toEqual(amounts);
+      } finally {
+        database.close();
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
   it('decodes the verified cutout and matches original bank and Jeju grid indices', () => {
     const grid = Buffer.alloc(kimGridBytes);
     const header = new DataView(grid.buffer, grid.byteOffset, grid.byteLength);

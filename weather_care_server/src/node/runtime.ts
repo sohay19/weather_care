@@ -4,7 +4,7 @@ import type { ServerEnv } from '../types';
 import { FixedWindowRateLimit } from './rateLimit';
 import { asD1Database, runSqliteMigrations, SqliteD1Database } from './sqliteD1';
 import { readKimRainFile } from './kimLocalRainFile';
-import { readKimGlobalSnow } from './kimGlobalSnowFile';
+import { readKimGlobalPrecipitation, readKimGlobalSnow } from './kimGlobalSnowFile';
 
 const REQUIRED_SECRET_NAMES = [
   'KMA_SERVICE_KEY',
@@ -62,6 +62,7 @@ export function nodeServerEnv(
     nodeDatabasePath(environment) === resolve('/var/lib/weather-care/weather-care-users-test.sqlite');
   const kimRainReplacesPcp = environment.KIM_RAIN_REPLACES_PCP === 'true';
   const kimRainDirectory = (testDataEnabled || kimRainReplacesPcp) && environment.KIM_LOCAL_RAIN_DIRECTORY?.trim();
+  const kimGlobalRainDirectory = (testDataEnabled || kimRainReplacesPcp) && environment.KIM_GLOBAL_RAIN_DIRECTORY?.trim();
   const kimSnowReplacesSno = environment.KIM_SNOW_REPLACES_SNO === 'true';
   const kimSnowDirectory = (testDataEnabled || kimSnowReplacesSno) && environment.KIM_SNOW_DIRECTORY?.trim();
   return {
@@ -72,6 +73,8 @@ export function nodeServerEnv(
     KIM_RAIN_REPLACES_PCP: kimRainReplacesPcp,
     KIM_LOCAL_RAIN_HOURS: kimRainDirectory
       ? (location, now) => readKimRainFile(kimRainDirectory, location, now.getTime()) : undefined,
+    KIM_GLOBAL_RAIN_DAYS: kimGlobalRainDirectory
+      ? (location, now) => readKimGlobalPrecipitation(kimGlobalRainDirectory, location, now.getTime(), 'rain') : undefined,
     KIM_SNOW_REPLACES_SNO: !!kimSnowDirectory,
     KIM_LOCAL_SNOW_HOURS: kimSnowDirectory
       ? (location, now) => readKimRainFile(kimSnowDirectory, location, now.getTime()) : undefined,
